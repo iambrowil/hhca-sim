@@ -40,7 +40,7 @@ import type {
   WeatherType,
 } from './src/types/campus.ts';
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT || 3000);
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const DATA_FILE = path.resolve(DATA_DIR, 'hhca-campus.json');

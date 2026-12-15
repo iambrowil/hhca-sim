@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: hhca-sim
+    runtime: node
+    plan: free
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/bootstrap
+    envVars:
+      - key: NODE_VERSION
+        value: 22.14.0
