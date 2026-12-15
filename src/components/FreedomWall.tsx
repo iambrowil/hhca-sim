@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { MessageSquarePlus, Send, Trash2 } from 'lucide-react';
+import { playCampusSfx } from '../lib/soundEngine';
 import type { FreedomNoteColor, FreedomPost, FreedomReactionKey, UserAccount } from '../types/campus';
 
 interface FreedomWallProps {
@@ -57,6 +58,7 @@ export const FreedomWall: React.FC<FreedomWallProps> = ({ token, user, posts, on
       });
       if (res.ok) {
         const data = await res.json();
+        playCampusSfx('wall_pin');
         onPostsChange((prev) => (prev.some((p) => p.id === data.post.id) ? prev : [data.post, ...prev]));
         setText('');
       }
@@ -73,6 +75,7 @@ export const FreedomWall: React.FC<FreedomWallProps> = ({ token, user, posts, on
     });
     if (res.ok) {
       const data = await res.json();
+      playCampusSfx('ui_click');
       onPostsChange((prev) => prev.map((p) => (p.id === postId ? data.post : p)));
     }
   };
@@ -87,6 +90,7 @@ export const FreedomWall: React.FC<FreedomWallProps> = ({ token, user, posts, on
     });
     if (res.ok) {
       const data = await res.json();
+      playCampusSfx('chat_pop');
       onPostsChange((prev) => prev.map((p) => (p.id === postId ? data.post : p)));
       setReplyText('');
     }

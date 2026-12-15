@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { MessageCircle, Search, Send, Users } from 'lucide-react';
+import { playCampusSfx } from '../lib/soundEngine';
 import type { ChatMessage, FloorId, LivePlayer, UserAccount } from '../types/campus';
 
 interface DmPeerSummary {
@@ -153,6 +154,7 @@ export const ChatHub: React.FC<ChatHubProps> = ({
     if (!text) return;
 
     if (mode === 'community') {
+      playCampusSfx('chat_pop');
       onSendCommunity(communityChannel, text);
       setInputText('');
       return;
@@ -168,6 +170,7 @@ export const ChatHub: React.FC<ChatHubProps> = ({
       });
       if (res.ok) {
         const data = await res.json();
+        playCampusSfx('chat_pop');
         setDmThread((prev) => (prev.some((m) => m.id === data.message.id) ? prev : [...prev, data.message]));
         setPeers((prev) =>
           prev.map((p) => (p.id === selectedPeerId ? { ...p, lastMessage: data.message } : p)),
@@ -180,9 +183,9 @@ export const ChatHub: React.FC<ChatHubProps> = ({
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+    <div className="grid grid-cols-1 md:grid-cols-12 gap-3 sm:gap-4 h-full min-h-0">
       {/* Left Column: Mode Switcher + Peer Directory */}
-      <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col h-[560px]">
+      <div className="md:col-span-5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4 flex flex-col max-h-[260px] md:max-h-none md:h-full min-h-0">
         <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 mb-3">
           <button
             type="button"
@@ -271,7 +274,7 @@ export const ChatHub: React.FC<ChatHubProps> = ({
       </div>
 
       {/* Right Column: Active Conversation */}
-      <div className="lg:col-span-8 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col h-[560px]">
+      <div className="md:col-span-7 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 sm:p-4 flex flex-col flex-1 min-h-[300px] md:h-full">
         {mode === 'dm' ? (
           selectedPeer ? (
             <>

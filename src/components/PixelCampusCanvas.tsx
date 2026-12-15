@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { CAMPUS_NPCS } from '../data/campusCatalog';
 import type { WaypointStep } from '../lib/pathfinding';
+import { playCampusSfx, unlockCampusAudio } from '../lib/soundEngine';
 import type {
   BuildingConfig,
   CampusRoom,
@@ -19,11 +20,53 @@ export interface JoystickVector {
   speedMultiplier?: number;
 }
 
+export interface NearbyPrompt {
+  id: string;
+  label: string;
+  kind: 'door' | 'sit' | 'hoop' | 'board' | 'locker' | 'fountain' | 'piano' | 'canteen' | 'stairs' | 'minigame';
+}
+
 interface SolidRect {
   x: number;
   y: number;
   w: number;
   h: number;
+}
+
+type PropKind = 'sit' | 'hoop' | 'board' | 'locker' | 'fountain' | 'piano' | 'canteen';
+
+interface InteractiveProp {
+  id: string;
+  kind: PropKind;
+  label: string;
+  x: number;
+  y: number;
+  seatX?: number;
+  seatY?: number;
+  seatDir?: LivePlayer['dir'];
+  reach?: number;
+}
+
+interface FloatingParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  text?: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  size: number;
+}
+
+interface BasketballShot {
+  startX: number;
+  startY: number;
+  targetX: number;
+  targetY: number;
+  progress: number; // 0..1
+  scored: boolean;
+  swished: boolean;
 }
 
 interface PixelCampusCanvasProps {
@@ -44,10 +87,17 @@ interface PixelCampusCanvasProps {
   onFloorStep: (nextFloor: FloorId) => void;
   onCollectCoin: (dropId: string) => void;
   onRoomAction: (roomId: string) => void;
+  onBoardInteract?: (title: string) => void;
+  onToast?: (msg: string) => void;
+  onNearbyPromptChange?: (prompt: NearbyPrompt | null) => void;
+  interactTriggerSeq?: number;
+  emoteWaveSeq?: number;
   dpadDir: { dx: number; dy: number } | null;
   joystickInput?: JoystickVector | null;
   isFullscreen?: boolean;
   cameraMode?: 'closeup' | 'overview';
+  zoomScale?: number; // Multiplier around 3.2x close-up (default 1.0)
+  onZoomScaleChange?: (next: number) => void;
 }
 
 const TILE = 32;
@@ -55,9 +105,9 @@ const PLAYER_RADIUS = 0.32;
 
 const HOUSE_COLORS: Record<string, string> = {
   Sapphire: '#2563EB',
-  Gold: '#D97706',
-  Crimson: '#DC2626',
-  Emerald: '#16A34A',
+  Gold: '#F59E0B',
+  Crimson: '#EF4444',
+  Emerald: '#10B981',
 };
 
 export function getOutsideDoorSpot(room: CampusRoom, gridW: number, gridH: number): { x: number; y: number } {
@@ -111,23 +161,90 @@ function getInteriorColliders(room: CampusRoom): SolidRect[] {
   return boxes;
 }
 
-function pointHitsBox(px: number, py: number, r: number, box: SolidRect): boolean {
-  return (
-    px + r > box.x &&
-    px - r < box.x + box.w &&
-    py + r > box.y &&
-    py - r < box.y + box.h
+function getOverworldProps(floor: FloorId, rooms: CampusRoom[]): InteractiveProp[] {
+  const props: InteractiveProp[] = [];
+  if (floor === 'G') {
+    props.push(
+      { id: 'g_fountain', kind: 'fountain', label: 'Splash Courtyard Fountain', x: 16.0, y: 10.6, reach: 1.9 },
+      { id: 'g_bench_l', kind: 'sit', label: 'Sit on Courtyard Bench', x: 12.2, y: 9.0, seatX: 12.2, seatY: 8.85, seatDir: 'down', reach: 1.5 },
+      { id: 'g_bench_r', kind: 'sit', label: 'Sit on Courtyard Bench', x: 19.8, y: 9.0, seatX: 19.8, seatY: 8.85, seatDir: 'down', reach: 1.5 },
+      { id: 'g_board', kind: 'board', label: 'Read Campus Bulletin Board', x: 16.0, y: 8.3, reach: 1.7 },
+      { id: 'g_locker_l', kind: 'locker', label: 'Open Hallway Locker', x: 7.0, y: 8.6, reach: 1.5 },
+      { id: 'g_locker_r', kind: 'locker', label: 'Open Hallway Locker', x: 25.0, y: 8.6, reach: 1.5 },
+    );
+  } else if (floor === 'RD') {
+    props.push(
+      { id: 'rd_hoop_l', kind: 'hoop', label: 'Shoot Basketball!', x: 9.5, y: 10.6, reach: 2.6 },
+      { id: 'rd_hoop_r', kind: 'hoop', label: 'Shoot Basketball!', x: 22.5, y: 10.6, reach: 2.6 },
+      { id: 'rd_bench', kind: 'sit', label: 'Sit on Roofdeck Bench', x: 16.0, y: 8.8, seatX: 16.0, seatY: 8.7, seatDir: 'down', reach: 1.5 },
+      { id: 'rd_board', kind: 'board', label: 'Check Roofdeck Notice Board', x: 16.0, y: 12.2, reach: 1.7 },
+    );
+  } else {
+    props.push(
+      { id: `${floor}_board`, kind: 'board', label: `Open ${floor} Bulletin Board`, x: 16.0, y: 8.6, reach: 1.7 },
+      { id: `${floor}_bench_l`, kind: 'sit', label: 'Sit on Hallway Bench', x: 11.8, y: 9.4, seatX: 11.8, seatY: 9.25, seatDir: 'down', reach: 1.5 },
+      { id: `${floor}_bench_r`, kind: 'sit', label: 'Sit on Hallway Bench', x: 20.2, y: 9.4, seatX: 20.2, seatY: 9.25, seatDir: 'down', reach: 1.5 },
+      { id: `${floor}_lock_1`, kind: 'locker', label: 'Open Student Locker', x: 6.4, y: 8.7, reach: 1.5 },
+      { id: `${floor}_lock_2`, kind: 'locker', label: 'Open Student Locker', x: 25.6, y: 8.7, reach: 1.5 },
+    );
+  }
+  // Avoid overlapping props right inside solid room boxes
+  return props.filter(
+    (prop) =>
+      !rooms.some(
+        (r) => prop.x > r.x + 0.15 && prop.x < r.x + r.w - 0.15 && prop.y > r.y + 0.15 && prop.y < r.y + r.h - 0.15,
+      ),
   );
 }
 
-function drawRoundedRect(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-) {
+function getInteriorProps(room: CampusRoom): InteractiveProp[] {
+  const props: InteractiveProp[] = [];
+  if (room.category === 'classroom' || room.category === 'lab') {
+    props.push(
+      { id: `${room.id}_wb`, kind: 'board', label: 'Read / Pin to Whiteboard', x: 16.0, y: 3.3, reach: 2.1 },
+      { id: `${room.id}_s1`, kind: 'sit', label: 'Sit at Front Desk', x: 7.75, y: 7.4, seatX: 7.75, seatY: 7.15, seatDir: 'up', reach: 1.5 },
+      { id: `${room.id}_s2`, kind: 'sit', label: 'Sit at Center Desk', x: 16.0, y: 7.4, seatX: 16.0, seatY: 7.15, seatDir: 'up', reach: 1.5 },
+      { id: `${room.id}_s3`, kind: 'sit', label: 'Sit at Right Desk', x: 24.25, y: 7.4, seatX: 24.25, seatY: 7.15, seatDir: 'up', reach: 1.5 },
+      { id: `${room.id}_s4`, kind: 'sit', label: 'Sit at Back Desk', x: 16.0, y: 12.4, seatX: 16.0, seatY: 12.15, seatDir: 'up', reach: 1.5 },
+    );
+  } else if (room.category === 'library') {
+    props.push(
+      { id: `${room.id}_wb`, kind: 'board', label: 'Check Reading Wall', x: 16.0, y: 3.3, reach: 2.1 },
+      { id: `${room.id}_s1`, kind: 'sit', label: 'Sit at Study Table', x: 8.75, y: 12.0, seatX: 8.75, seatY: 11.75, seatDir: 'up', reach: 1.6 },
+      { id: `${room.id}_s2`, kind: 'sit', label: 'Sit at Study Table', x: 23.25, y: 12.0, seatX: 23.25, seatY: 11.75, seatDir: 'up', reach: 1.6 },
+    );
+  } else if (room.category === 'canteen') {
+    props.push(
+      { id: `${room.id}_snack`, kind: 'canteen', label: 'Grab Campus Snack', x: 16.0, y: 6.4, reach: 2.0 },
+      { id: `${room.id}_t1`, kind: 'sit', label: 'Sit at Cafeteria Table', x: 8.1, y: 12.4, seatX: 8.1, seatY: 12.15, seatDir: 'up', reach: 1.6 },
+      { id: `${room.id}_t2`, kind: 'sit', label: 'Sit at Cafeteria Table', x: 23.9, y: 12.4, seatX: 23.9, seatY: 12.15, seatDir: 'up', reach: 1.6 },
+    );
+  } else if (room.category === 'court') {
+    props.push(
+      { id: `${room.id}_hoop_l`, kind: 'hoop', label: 'Shoot Left Hoop!', x: 5.0, y: 9.8, reach: 3.5 },
+      { id: `${room.id}_hoop_r`, kind: 'hoop', label: 'Shoot Right Hoop!', x: 27.0, y: 9.8, reach: 3.5 },
+    );
+  } else if (room.category === 'lobby' || room.category === 'lounge') {
+    props.push(
+      { id: `${room.id}_piano`, kind: 'piano', label: 'Play Campus Piano ♪', x: 26.8, y: 4.5, reach: 2.0 },
+      { id: `${room.id}_board`, kind: 'board', label: 'Check Lounge Board', x: 16.0, y: 3.3, reach: 2.1 },
+      { id: `${room.id}_sofa`, kind: 'sit', label: 'Sit on Lounge Sofa', x: 7.75, y: 8.4, seatX: 7.75, seatY: 8.15, seatDir: 'up', reach: 1.6 },
+      { id: `${room.id}_sofa2`, kind: 'sit', label: 'Sit on Lounge Sofa', x: 24.25, y: 8.4, seatX: 24.25, seatY: 8.15, seatDir: 'up', reach: 1.6 },
+    );
+  } else {
+    props.push(
+      { id: `${room.id}_board`, kind: 'board', label: 'Inspect Notice Board', x: 16.0, y: 3.3, reach: 2.1 },
+      { id: `${room.id}_chair`, kind: 'sit', label: 'Sit in Chair', x: 16.0, y: 7.9, seatX: 16.0, seatY: 7.65, seatDir: 'up', reach: 1.6 },
+    );
+  }
+  return props;
+}
+
+function pointHitsBox(px: number, py: number, r: number, box: SolidRect): boolean {
+  return px + r > box.x && px - r < box.x + box.w && py + r > box.y && py - r < box.y + box.h;
+}
+
+function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
   if (typeof ctx.roundRect === 'function') {
     ctx.roundRect(x, y, w, h, r);
@@ -136,83 +253,263 @@ function drawRoundedRect(
   }
 }
 
-function drawPixelTree(
+function drawStyledTree(
   ctx: CanvasRenderingContext2D,
   cx: number,
   cy: number,
   kind: 'oak' | 'pine',
   scale = 1,
   snowy = false,
+  timeSec = 0,
 ) {
   ctx.save();
-  ctx.translate(Math.round(cx), Math.round(cy));
+  ctx.translate(cx, cy);
   ctx.scale(scale, scale);
+  const sway = Math.sin(timeSec * 1.6 + cx * 0.05) * 1.2;
 
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
   ctx.beginPath();
-  ctx.ellipse(0, 12, 13, 5, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 12, 14, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  ctx.fillStyle = '#78350F';
+  drawRoundedRect(ctx, -3.5, 2, 7, 11, 2);
+  ctx.fill();
+
+  ctx.translate(sway, 0);
   if (kind === 'pine') {
-    ctx.fillStyle = '#7C4A2D';
-    ctx.fillRect(-3, 5, 6, 8);
-    ctx.fillStyle = '#1E5F4E';
-    ctx.fillRect(-11, -1, 22, 8);
-    ctx.fillRect(-9, -8, 18, 8);
-    ctx.fillRect(-6, -15, 12, 8);
-    ctx.fillRect(-3, -20, 6, 6);
-    ctx.fillStyle = snowy ? '#E0F2FE' : '#3CA374';
-    ctx.fillRect(-8, -1, 12, 4);
-    ctx.fillRect(-6, -8, 10, 4);
-    ctx.fillRect(-3, -15, 6, 4);
+    const layers = [
+      { y: -1, w: 24, h: 10, c: snowy ? '#BAE6FD' : '#15803D' },
+      { y: -9, w: 19, h: 10, c: snowy ? '#E0F2FE' : '#16A34A' },
+      { y: -17, w: 13, h: 9, c: snowy ? '#F0F9FF' : '#22C55E' },
+    ];
+    for (const l of layers) {
+      ctx.fillStyle = l.c;
+      ctx.beginPath();
+      ctx.moveTo(0, l.y - l.h);
+      ctx.lineTo(-l.w / 2, l.y + 3);
+      ctx.lineTo(l.w / 2, l.y + 3);
+      ctx.closePath();
+      ctx.fill();
+    }
   } else {
-    ctx.fillStyle = '#854D27';
-    ctx.fillRect(-4, 2, 8, 11);
-    ctx.fillStyle = '#4D9E52';
-    ctx.fillRect(-13, -12, 26, 16);
-    ctx.fillRect(-10, -17, 20, 6);
-    ctx.fillStyle = snowy ? '#F0F9FF' : '#7AD465';
-    ctx.fillRect(-10, -15, 18, 7);
+    ctx.fillStyle = snowy ? '#BAE6FD' : '#16A34A';
+    ctx.beginPath();
+    ctx.arc(0, -6, 13, 0, Math.PI * 2);
+    ctx.arc(-8, -3, 8.5, 0, Math.PI * 2);
+    ctx.arc(8, -3, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = snowy ? '#F0F9FF' : '#4ADE80';
+    ctx.beginPath();
+    ctx.arc(-2, -10, 7.5, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
 
 function drawStreetLamp(ctx: CanvasRenderingContext2D, x: number, y: number, lit: boolean) {
+  ctx.save();
+  if (lit) {
+    const glow = ctx.createRadialGradient(x, y - 21, 2, x, y - 21, 34);
+    glow.addColorStop(0, 'rgba(253, 224, 71, 0.45)');
+    glow.addColorStop(1, 'rgba(253, 224, 71, 0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(x, y - 21, 34, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.fillStyle = '#1E293B';
-  ctx.fillRect(x - 2, y - 18, 4, 22);
-  ctx.fillRect(x - 5, y + 2, 10, 4);
-  ctx.fillStyle = lit ? '#FDE047' : '#E2E8F0';
-  ctx.fillRect(x - 4, y - 24, 8, 7);
+  drawRoundedRect(ctx, x - 2, y - 18, 4, 22, 2);
+  ctx.fill();
+  drawRoundedRect(ctx, x - 5, y + 2, 10, 4, 2);
+  ctx.fill();
+  ctx.fillStyle = lit ? '#FEF08A' : '#E2E8F0';
+  drawRoundedRect(ctx, x - 4.5, y - 25, 9, 8, 3);
+  ctx.fill();
   ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x - 4, y - 24, 8, 7);
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPropVisual(
+  ctx: CanvasRenderingContext2D,
+  prop: InteractiveProp,
+  highlighted: boolean,
+  timeSec: number,
+  pulseAt: number,
+) {
+  const px = prop.x * TILE;
+  const py = prop.y * TILE;
+  const activeBurst = Math.max(0, 1 - (timeSec - pulseAt) * 1.4);
+
+  ctx.save();
+  ctx.translate(px, py);
+
+  if (highlighted) {
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 2, 16 + Math.sin(timeSec * 7) * 2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  if (prop.kind === 'fountain') {
+    ctx.fillStyle = '#94A3B8';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 24, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38BDF8';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 19, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Animated water ripples
+    const rPhase = (timeSec * 0.9) % 1;
+    ctx.strokeStyle = `rgba(224, 242, 254, ${1 - rPhase})`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 5 + rPhase * 13, 3 + rPhase * 7, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#E2E8F0';
+    drawRoundedRect(ctx, -4, -9, 8, 12, 3);
+    ctx.fill();
+    ctx.fillStyle = '#BAE6FD';
+    ctx.beginPath();
+    ctx.arc(0, -10 + Math.sin(timeSec * 8) * 1.5, 4 + activeBurst * 4, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (prop.kind === 'sit') {
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
+    drawRoundedRect(ctx, -15, 2, 30, 8, 3);
+    ctx.fill();
+    ctx.fillStyle = '#92400E';
+    drawRoundedRect(ctx, -14, -5, 28, 10, 3);
+    ctx.fill();
+    ctx.fillStyle = '#D97706';
+    drawRoundedRect(ctx, -14, -10, 28, 5, 2);
+    ctx.fill();
+  } else if (prop.kind === 'board') {
+    ctx.fillStyle = '#78350F';
+    drawRoundedRect(ctx, -16, -13, 32, 20, 4);
+    ctx.fill();
+    ctx.fillStyle = '#FEF3C7';
+    drawRoundedRect(ctx, -13, -10, 26, 14, 2);
+    ctx.fill();
+    ctx.fillStyle = '#F43F5E';
+    ctx.fillRect(-10, -7, 8, 6);
+    ctx.fillStyle = '#38BDF8';
+    ctx.fillRect(1, -8, 9, 5);
+    ctx.fillStyle = '#34D399';
+    ctx.fillRect(-4, -1, 11, 4);
+  } else if (prop.kind === 'locker') {
+    const bounce = activeBurst * 4;
+    ctx.fillStyle = '#1E3A8A';
+    drawRoundedRect(ctx, -13, -14, 26, 22, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#60A5FA';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-11, -12 + bounce * 0.2, 10, 18);
+    ctx.strokeRect(1, -12, 10, 18);
+    ctx.fillStyle = '#FBBF24';
+    ctx.fillRect(-3, -4, 2, 4);
+    ctx.fillRect(9, -4, 2, 4);
+  } else if (prop.kind === 'hoop') {
+    // Basketball hoop & bounceable ball
+    ctx.fillStyle = '#334155';
+    drawRoundedRect(ctx, -3, -24, 6, 26, 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRect(ctx, -14, -32, 28, 16, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#DC2626';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-7, -28, 14, 9);
+    // Rim
+    ctx.strokeStyle = '#EA580C';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.ellipse(0, -16, 8, 3, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    // Net shimmer
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(-6, -15);
+    ctx.lineTo(-3, -7);
+    ctx.lineTo(3, -7);
+    ctx.lineTo(6, -15);
+    ctx.stroke();
+    // Waiting basketball on floor
+    ctx.fillStyle = '#EA580C';
+    ctx.beginPath();
+    ctx.arc(0, 6 + Math.abs(Math.sin(timeSec * 3.5)) * -2, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#7C2D12';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  } else if (prop.kind === 'piano') {
+    ctx.fillStyle = '#0F172A';
+    drawRoundedRect(ctx, -18, -12, 36, 20, 4);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    drawRoundedRect(ctx, -15, -2, 30, 8, 2);
+    ctx.fill();
+    ctx.fillStyle = '#0F172A';
+    for (let kx = -12; kx <= 10; kx += 5) {
+      ctx.fillRect(kx, -2, 3, 5);
+    }
+    if (activeBurst > 0) {
+      ctx.fillStyle = '#F59E0B';
+      ctx.font = '700 12px "Public Sans", sans-serif';
+      ctx.fillText('♪', -6, -18 - (1 - activeBurst) * 14);
+      ctx.fillText('♫', 6, -22 - (1 - activeBurst) * 16);
+    }
+  } else if (prop.kind === 'canteen') {
+    ctx.fillStyle = '#F59E0B';
+    drawRoundedRect(ctx, -14, -8, 28, 14, 5);
+    ctx.fill();
+    ctx.fillStyle = '#FEF3C7';
+    ctx.font = '700 10px "Public Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('SNACKS', 0, 2);
+  }
+
+  ctx.restore();
 }
 
 function drawPottedPlant(ctx: CanvasRenderingContext2D, px: number, py: number, variant = 0) {
   ctx.fillStyle = variant % 2 === 0 ? '#C26D4A' : '#94A3B8';
-  ctx.fillRect(px, py + 8, 10, 8);
+  drawRoundedRect(ctx, px, py + 8, 11, 8, 2);
+  ctx.fill();
   ctx.fillStyle = '#22C55E';
-  ctx.fillRect(px - 2, py, 14, 8);
+  ctx.beginPath();
+  ctx.arc(px + 5.5, py + 4, 7, 0, Math.PI * 2);
+  ctx.fill();
   ctx.fillStyle = '#15803D';
-  ctx.fillRect(px + 1, py - 3, 8, 6);
+  ctx.beginPath();
+  ctx.arc(px + 5.5, py + 1, 4.5, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 function drawDeskWithMonitor(ctx: CanvasRenderingContext2D, px: number, py: number, w = 30, lightDesk = false) {
   ctx.fillStyle = '#334155';
-  ctx.fillRect(px + w / 2 - 5, py + 15, 10, 7);
+  drawRoundedRect(ctx, px + w / 2 - 6, py + 15, 12, 8, 2);
+  ctx.fill();
   ctx.fillStyle = lightDesk ? '#F1F5F9' : '#E7B98A';
-  ctx.fillRect(px, py + 2, w, 13);
+  drawRoundedRect(ctx, px, py + 2, w, 13, 3);
+  ctx.fill();
   ctx.fillStyle = lightDesk ? '#CBD5E1' : '#C9935B';
-  ctx.fillRect(px, py + 13, w, 3);
+  ctx.fillRect(px + 1, py + 13, w - 2, 3);
   ctx.fillStyle = '#1E293B';
-  ctx.fillRect(px + w / 2 - 7, py - 2, 14, 9);
-  ctx.fillStyle = '#93C5FD';
-  ctx.fillRect(px + w / 2 - 5, py, 10, 5);
+  drawRoundedRect(ctx, px + w / 2 - 8, py - 3, 16, 10, 2);
+  ctx.fill();
+  ctx.fillStyle = '#7DD3FC';
+  ctx.fillRect(px + w / 2 - 6, py - 1, 12, 6);
 }
 
 function drawBookshelf(ctx: CanvasRenderingContext2D, px: number, py: number, w = 28) {
   ctx.fillStyle = '#7C5338';
-  ctx.fillRect(px, py, w, 22);
+  drawRoundedRect(ctx, px, py, w, 22, 3);
+  ctx.fill();
   ctx.fillStyle = '#523420';
   ctx.fillRect(px + 2, py + 2, w - 4, 7);
   ctx.fillRect(px + 2, py + 11, w - 4, 7);
@@ -238,13 +535,14 @@ function drawOverworldRoomBlock(
   const rw = r.w * TILE;
   const rh = r.h * TILE;
 
-  // Drop shadow on floor
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-  ctx.fillRect(rx + 4, ry + 6, rw, rh);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.18)';
+  drawRoundedRect(ctx, rx + 4, ry + 6, rw, rh, 6);
+  ctx.fill();
 
   if (r.category === 'court') {
     ctx.fillStyle = '#D97706';
-    ctx.fillRect(rx, ry, rw, rh);
+    drawRoundedRect(ctx, rx, ry, rw, rh, 6);
+    ctx.fill();
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 2;
     ctx.strokeRect(rx + 12, ry + 12, rw - 24, rh - 24);
@@ -257,15 +555,15 @@ function drawOverworldRoomBlock(
     ctx.stroke();
   } else if (r.category === 'exit') {
     ctx.fillStyle = '#DCFCE7';
-    ctx.fillRect(rx, ry, rw, rh);
-    drawPixelTree(ctx, rx + 32, ry + 34, 'pine', 0.9);
-    drawPixelTree(ctx, rx + rw - 32, ry + 36, 'oak', 0.95);
+    drawRoundedRect(ctx, rx, ry, rw, rh, 6);
+    ctx.fill();
+    drawStyledTree(ctx, rx + 32, ry + 34, 'pine', 0.9, false, timeSec);
+    drawStyledTree(ctx, rx + rw - 32, ry + 36, 'oak', 0.95, false, timeSec);
   } else {
-    // 2.5D RPG Building / Room Exterior Block with Solid Thick Walls & Roof Trim
     ctx.fillStyle = r.colorHex || '#E2E8F0';
-    ctx.fillRect(rx, ry, rw, rh);
+    drawRoundedRect(ctx, rx, ry, rw, rh, 6);
+    ctx.fill();
 
-    // Solid roof / top wall cap
     const roofColor =
       r.category === 'canteen'
         ? '#9A3412'
@@ -275,79 +573,75 @@ function drawOverworldRoomBlock(
             ? '#BE185D'
             : r.category === 'stairs' || r.category === 'elevator'
               ? '#475569'
-              : '#334155';
+              : '#1E293B';
     ctx.fillStyle = roofColor;
-    ctx.fillRect(rx, ry, rw, 26);
-    ctx.fillStyle = 'rgba(255,255,255,0.18)';
-    ctx.fillRect(rx + 2, ry + 2, rw - 4, 5);
+    drawRoundedRect(ctx, rx, ry, rw, 26, 6);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.16)';
+    ctx.fillRect(rx + 4, ry + 3, rw - 8, 4);
 
-    // Shaded wall facade below roof
     ctx.fillStyle = '#CBD5E1';
-    ctx.fillRect(rx, ry + rh - 14, rw, 14);
+    ctx.fillRect(rx + 2, ry + rh - 14, rw - 4, 12);
 
-    // Glowing RPG Windows
     for (let wx = rx + 20; wx < rx + rw - 36; wx += 58) {
       ctx.fillStyle = '#334155';
-      ctx.fillRect(wx, ry + 32, 26, 20);
+      drawRoundedRect(ctx, wx, ry + 32, 26, 20, 3);
+      ctx.fill();
       ctx.fillStyle = litWindows ? '#FDE047' : '#93C5FD';
       ctx.fillRect(wx + 2, ry + 34, 10, 16);
       ctx.fillRect(wx + 14, ry + 34, 10, 16);
     }
-
-    // Wooden barrels / planters outside large rooms
-    if (rw >= 180) {
-      ctx.fillStyle = '#92400E';
-      ctx.fillRect(rx + rw - 20, ry + 30, 12, 14);
-      ctx.fillStyle = '#D97706';
-      ctx.fillRect(rx + rw - 20, ry + 34, 12, 2);
-    }
   }
 
-  // Thick Solid Wall Perimeter (clearly marks impassable walls!)
   ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 4;
-  ctx.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2);
+  ctx.lineWidth = 3.5;
+  drawRoundedRect(ctx, rx + 1, ry + 1, rw - 2, rh - 2, 6);
+  ctx.stroke();
 
-  // Interactive Wooden/Portal Doorway at (doorX, doorY)
   const dx = r.doorX * TILE;
   const dy = r.doorY * TILE;
-  const pulse = nearDoor ? 1 + Math.sin(timeSec * 9) * 0.15 : 1;
 
-  // Golden Doormat outside door
   ctx.fillStyle = nearDoor ? '#FBBF24' : '#FDE68A';
-  ctx.fillRect(dx - 16, dy - 7, 32, 14);
+  drawRoundedRect(ctx, dx - 16, dy - 7, 32, 14, 4);
+  ctx.fill();
   ctx.strokeStyle = '#92400E';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(dx - 16, dy - 7, 32, 14);
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
 
-  // Solid wooden RPG door frame
   ctx.fillStyle = '#78350F';
-  ctx.fillRect(dx - 14, dy - 16, 28, 18);
-  ctx.fillStyle = '#B45309';
-  ctx.fillRect(dx - 11, dy - 14, 22, 14);
+  drawRoundedRect(ctx, dx - 14, dy - 17, 28, 18, 4);
+  ctx.fill();
+  ctx.fillStyle = nearDoor ? '#D97706' : '#B45309';
+  drawRoundedRect(ctx, dx - 11, dy - 14, 22, 14, 2);
+  ctx.fill();
   ctx.fillStyle = '#FCD34D';
-  ctx.fillRect(dx + 5, dy - 8, 3, 3); // doorknob
+  ctx.beginPath();
+  ctx.arc(dx + 6, dy - 7, 2, 0, Math.PI * 2);
+  ctx.fill();
 
   if (nearDoor) {
+    const pulse = 1 + Math.sin(timeSec * 8) * 0.1;
     ctx.save();
     ctx.translate(dx, dy - 26 * pulse);
-    ctx.fillStyle = '#0F2547';
-    drawRoundedRect(ctx, -40, -10, 80, 16, 6);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+    drawRoundedRect(ctx, -44, -10, 88, 17, 7);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
     ctx.fillStyle = '#FDE047';
     ctx.font = '700 9px "Public Sans", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('ENTER DOOR →', 0, 1);
+    ctx.fillText('[E] ENTER DOOR', 0, 1.5);
     ctx.restore();
   }
 
-  // Room label + live occupancy badge
   ctx.save();
   ctx.font = '600 10px "Public Sans", sans-serif';
   const badgeText = `${r.name.slice(0, 22)} · ${occupancyCount}/${r.capacity}`;
   const bw = Math.min(rw - 12, ctx.measureText(badgeText).width + 16);
-  ctx.fillStyle = 'rgba(15, 37, 71, 0.9)';
-  drawRoundedRect(ctx, rx + 8, ry + 5, bw, 17, 5);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+  drawRoundedRect(ctx, rx + 8, ry + 5, bw, 17, 6);
   ctx.fill();
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'left';
@@ -362,7 +656,6 @@ function drawZoomedRoomInterior(
   H: number,
   timeSec: number,
 ) {
-  // Base warm interior floor
   ctx.fillStyle = room.colorHex || '#F1F5F9';
   ctx.fillRect(0, 0, W, H);
 
@@ -370,49 +663,47 @@ function drawZoomedRoomInterior(
     ctx.fillStyle = '#FEF3C7';
     for (let tx = 0; tx < W; tx += 32) {
       for (let ty = 0; ty < H; ty += 32) {
-        if (((tx / 32) + (ty / 32)) % 2 === 0) ctx.fillRect(tx, ty, 32, 32);
+        if ((tx / 32 + ty / 32) % 2 === 0) ctx.fillRect(tx, ty, 32, 32);
       }
     }
   } else {
-    ctx.fillStyle = 'rgba(255,255,255,0.32)';
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
     for (let tx = 32; tx < W - 32; tx += 32) {
       for (let ty = 96; ty < H - 32; ty += 32) {
-        ctx.fillRect(tx, ty, 4, 4);
+        ctx.fillRect(tx, ty, 3, 3);
       }
     }
   }
 
-  // Solid 2.5D perimeter walls around entire room
   ctx.fillStyle = '#334155';
-  ctx.fillRect(0, 0, W, 88); // Top wall
-  ctx.fillRect(0, 0, 48, H); // Left wall
-  ctx.fillRect(W - 48, 0, 48, H); // Right wall
-  ctx.fillRect(0, H - 40, W, 40); // Bottom wall
+  ctx.fillRect(0, 0, W, 88);
+  ctx.fillRect(0, 0, 48, H);
+  ctx.fillRect(W - 48, 0, 48, H);
+  ctx.fillRect(0, H - 40, W, 40);
   ctx.fillStyle = '#475569';
-  ctx.fillRect(48, 68, W - 96, 20); // Baseboard wall face
+  ctx.fillRect(48, 68, W - 96, 20);
 
-  // Windows & Whiteboard on top wall
   for (let wx = 96; wx < W - 160; wx += 180) {
     ctx.fillStyle = '#1E293B';
-    ctx.fillRect(wx, 18, 76, 44);
+    drawRoundedRect(ctx, wx, 18, 76, 44, 4);
+    ctx.fill();
     ctx.fillStyle = '#BAE6FD';
     ctx.fillRect(wx + 4, 22, 32, 36);
     ctx.fillRect(wx + 40, 22, 32, 36);
   }
 
   if (room.category === 'classroom' || room.category === 'lab') {
-    // Central whiteboard
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(W / 2 - 110, 14, 220, 52);
+    drawRoundedRect(ctx, W / 2 - 110, 14, 220, 52, 6);
+    ctx.fill();
     ctx.strokeStyle = '#1E293B';
     ctx.lineWidth = 3;
-    ctx.strokeRect(W / 2 - 110, 14, 220, 52);
+    ctx.stroke();
     ctx.fillStyle = '#2563EB';
     ctx.fillRect(W / 2 - 90, 28, 120, 4);
     ctx.fillStyle = '#16A34A';
     ctx.fillRect(W / 2 - 90, 42, 160, 4);
 
-    // 6 student desk clusters matching solid colliders
     const xs = [5.5, 13.75, 22];
     const ys = [5.2, 10.2];
     for (const gx of xs) {
@@ -425,22 +716,28 @@ function drawZoomedRoomInterior(
     drawBookshelf(ctx, 22 * TILE, 3.4 * TILE, 6 * TILE);
     [7, 21.5].forEach((tx) => {
       ctx.fillStyle = '#D97706';
-      ctx.fillRect(tx * TILE, 9.2 * TILE, 3.5 * TILE, 2.2 * TILE);
+      drawRoundedRect(ctx, tx * TILE, 9.2 * TILE, 3.5 * TILE, 2.2 * TILE, 6);
+      ctx.fill();
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(tx * TILE + 12, 9.2 * TILE + 12, 24, 16);
+      drawRoundedRect(ctx, tx * TILE + 12, 9.2 * TILE + 12, 24, 16, 3);
+      ctx.fill();
     });
   } else if (room.category === 'canteen') {
     ctx.fillStyle = '#9A3412';
-    ctx.fillRect(4 * TILE, 4 * TILE, 24 * TILE, 1.8 * TILE);
+    drawRoundedRect(ctx, 4 * TILE, 4 * TILE, 24 * TILE, 1.8 * TILE, 6);
+    ctx.fill();
     ctx.fillStyle = '#FED7AA';
-    ctx.fillRect(4 * TILE + 8, 4 * TILE + 8, 24 * TILE - 16, 1.8 * TILE - 16);
+    drawRoundedRect(ctx, 4 * TILE + 8, 4 * TILE + 8, 24 * TILE - 16, 1.8 * TILE - 16, 4);
+    ctx.fill();
     [6, 21.8].forEach((tx) => {
       ctx.fillStyle = '#FDBA74';
-      ctx.fillRect(tx * TILE, 9.8 * TILE, 4.2 * TILE, 2 * TILE);
+      drawRoundedRect(ctx, tx * TILE, 9.8 * TILE, 4.2 * TILE, 2 * TILE, 6);
+      ctx.fill();
     });
   } else if (room.category === 'court') {
     ctx.fillStyle = '#D97706';
-    ctx.fillRect(64, 96, W - 128, H - 160);
+    drawRoundedRect(ctx, 64, 96, W - 128, H - 160, 8);
+    ctx.fill();
     ctx.strokeStyle = '#FFFFFF';
     ctx.lineWidth = 4;
     ctx.strokeRect(84, 112, W - 168, H - 192);
@@ -452,7 +749,6 @@ function drawZoomedRoomInterior(
     ctx.arc(W / 2, H / 2, 68, 0, Math.PI * 2);
     ctx.stroke();
   } else if (room.category === 'stairs' || room.category === 'elevator') {
-    // Up & Down Floor Teleport Pads
     ctx.fillStyle = '#1E3A8A';
     drawRoundedRect(ctx, 9 * TILE, 7 * TILE, 4 * TILE, 3 * TILE, 12);
     ctx.fill();
@@ -467,19 +763,19 @@ function drawZoomedRoomInterior(
     ctx.fillStyle = '#FFFFFF';
     ctx.fillText('▼ FLOOR DOWN', 21 * TILE, 8.7 * TILE);
   } else {
-    // Lobby / Lounge / Office / Counselor / Clinic
     drawBookshelf(ctx, 3 * TILE, 3 * TILE, 4 * TILE);
     drawDeskWithMonitor(ctx, 12.5 * TILE, 5.5 * TILE, 7 * TILE, true);
     drawPottedPlant(ctx, 27 * TILE, 3.5 * TILE, 0);
     if (room.category === 'clinic') {
       ctx.fillStyle = '#FFFFFF';
-      ctx.fillRect(24 * TILE, 6.5 * TILE, 3.5 * TILE, 4.5 * TILE);
+      drawRoundedRect(ctx, 24 * TILE, 6.5 * TILE, 3.5 * TILE, 4.5 * TILE, 6);
+      ctx.fill();
       ctx.fillStyle = '#99F6E4';
-      ctx.fillRect(24 * TILE + 8, 6.5 * TILE + 8, 3.5 * TILE - 16, 40);
+      drawRoundedRect(ctx, 24 * TILE + 8, 6.5 * TILE + 8, 3.5 * TILE - 16, 40, 4);
+      ctx.fill();
     }
   }
 
-  // Interactive Mini-Game Station inside eligible rooms
   if (room.minigameId) {
     const pulse = 0.85 + Math.sin(timeSec * 5) * 0.15;
     ctx.save();
@@ -492,11 +788,10 @@ function drawZoomedRoomInterior(
     ctx.fillStyle = '#FFFFFF';
     ctx.font = '700 11px "Public Sans", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('★ MINI-GAME STATION [E]', 16 * TILE, 13.5 * TILE);
+    ctx.fillText('★ ACTIVITY STATION [E]', 16 * TILE, 13.5 * TILE);
     ctx.restore();
   }
 
-  // Glowing EXIT DOOR MAT at bottom wall center
   ctx.fillStyle = '#16A34A';
   drawRoundedRect(ctx, 14.3 * TILE, 17.5 * TILE, 3.4 * TILE, 1.3 * TILE, 8);
   ctx.fill();
@@ -506,160 +801,314 @@ function drawZoomedRoomInterior(
   ctx.fillStyle = '#FFFFFF';
   ctx.font = '700 11px "Public Sans", sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('EXIT TO HALLWAY', 16 * TILE, 18.3 * TILE);
+  ctx.fillText('EXIT DOOR [E]', 16 * TILE, 18.3 * TILE);
 }
 
 function drawComicSpeechBubble(ctx: CanvasRenderingContext2D, cx: number, topY: number, text: string) {
   ctx.save();
-  ctx.font = '700 11px "Public Sans", sans-serif';
-  const clean = text.slice(0, 28);
+  ctx.font = '700 10.5px "Public Sans", sans-serif';
+  const clean = text.slice(0, 30);
   const tw = ctx.measureText(clean).width;
-  const bw = Math.max(42, tw + 18);
+  const bw = Math.max(46, tw + 18);
   const bh = 22;
-  const bx = Math.round(cx - bw / 2);
-  const by = Math.round(topY - bh - 8);
+  const bx = cx - bw / 2;
+  const by = topY - bh - 7;
 
-  // Bubble body
-  ctx.fillStyle = '#FFFFFF';
-  drawRoundedRect(ctx, bx, by, bw, bh, 9);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
+  drawRoundedRect(ctx, bx, by, bw, bh, 10);
   ctx.fill();
-  ctx.strokeStyle = '#1E293B';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
-  // Pointer tail
-  ctx.fillStyle = '#FFFFFF';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
   ctx.beginPath();
-  ctx.moveTo(cx - 5, by + bh - 1);
-  ctx.lineTo(cx, by + bh + 6);
-  ctx.lineTo(cx + 5, by + bh - 1);
+  ctx.moveTo(cx - 4.5, by + bh - 1);
+  ctx.lineTo(cx, by + bh + 5.5);
+  ctx.lineTo(cx + 4.5, by + bh - 1);
   ctx.closePath();
   ctx.fill();
-  ctx.strokeStyle = '#1E293B';
-  ctx.beginPath();
-  ctx.moveTo(cx - 5, by + bh);
-  ctx.lineTo(cx, by + bh + 6);
-  ctx.lineTo(cx + 5, by + bh);
-  ctx.stroke();
 
   ctx.fillStyle = '#0F172A';
   ctx.textAlign = 'center';
-  ctx.fillText(clean, cx, by + 14);
+  ctx.fillText(clean, cx, by + 14.5);
   ctx.restore();
 }
 
-function drawPixelAvatar(
+// Modern smooth stylized chibi vector avatar with articulated limbs, blinking eyes, & sit/wave poses
+function drawModernChibiAvatar(
   ctx: CanvasRenderingContext2D,
   px: number,
   py: number,
   player: LivePlayer,
   isSelf: boolean,
-  bob: number,
+  isMoving: boolean,
+  isSitting: boolean,
+  isWaving: boolean,
   lowGravity: boolean,
   speechText: string | null,
   timeSec: number,
   zoomFactor = 1,
 ) {
   const s = (player.scaleMultiplier || 1) * zoomFactor;
+  const walkCycle = isMoving && !isSitting ? Math.sin(timeSec * 14) : 0;
+  const strideBob = isMoving && !isSitting ? Math.abs(Math.cos(timeSec * 14)) * -2.2 : Math.sin(timeSec * 2.4 + px * 0.05) * 0.7;
   const gravY = lowGravity ? Math.abs(Math.sin(timeSec * 3.5 + px * 0.1)) * -12 : 0;
-  const x = Math.round(px);
-  const y = Math.round(py + bob + gravY);
+  const sitDrop = isSitting ? 3.5 : 0;
+  const x = px;
+  const y = py + strideBob + gravY + sitDrop;
 
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(s, s);
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+  // Soft ground shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.24)';
   ctx.beginPath();
-  ctx.ellipse(0, 12, 9, 4, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 12 - sitDrop * 0.5, isSitting ? 10.5 : 9.5, 4, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (isSelf) {
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.9)';
-    ctx.lineWidth = 2;
+    const pulse = 1 + Math.sin(timeSec * 4) * 0.06;
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.ellipse(0, 11, 13, 6, 0, 0, Math.PI * 2);
+    ctx.ellipse(0, 11.5 - sitDrop * 0.4, 13 * pulse, 5.5 * pulse, 0, 0, Math.PI * 2);
     ctx.stroke();
   }
 
+  // Hovering Companion Pet
   if (player.avatar.pet) {
-    const petOffset = player.dir === 'left' ? 15 : -15;
-    const petBob = Math.sin(timeSec * 6) * 2;
-    ctx.fillStyle = player.avatar.pet === 'pet_robo' ? '#0284C7' : '#92400E';
-    ctx.fillRect(petOffset - 4, 2 + petBob, 8, 8);
+    const petOffset = player.dir === 'left' ? 16 : -16;
+    const petBob = Math.sin(timeSec * 5.2) * 2.4;
+    ctx.save();
+    ctx.translate(petOffset, 1 + petBob);
+    ctx.fillStyle = player.avatar.pet === 'pet_robo' ? '#0EA5E9' : '#B45309';
+    drawRoundedRect(ctx, -5, -5, 10, 9, 4);
+    ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(petOffset - 2, 4 + petBob, 2, 2);
-    ctx.fillRect(petOffset + 1, 4 + petBob, 2, 2);
+    ctx.beginPath();
+    ctx.arc(-2, -1, 1.3, 0, Math.PI * 2);
+    ctx.arc(2, -1, 1.3, 0, Math.PI * 2);
+    ctx.fill();
+    if (player.avatar.pet === 'pet_robo') {
+      ctx.strokeStyle = '#BAE6FD';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(0, -8);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
+  // Hero Cape
   if (player.avatar.accessory === 'acc_cape') {
+    const flutter = Math.sin(timeSec * 9) * (isMoving ? 2.5 : 0.8);
     ctx.fillStyle = '#DC2626';
-    ctx.fillRect(-9, -4, 18, 13);
+    drawRoundedRect(ctx, -9.5 - flutter * 0.3, -4, 19, 13.5, 4);
+    ctx.fill();
   }
 
-  ctx.fillStyle = '#1E293B';
-  ctx.fillRect(-6, 5, 5, 7);
-  ctx.fillRect(1, 5, 5, 7);
+  // Legs & Rounded Sneakers
+  if (isSitting) {
+    ctx.fillStyle = '#1E293B';
+    drawRoundedRect(ctx, -6, 3, 5, 6.5, 2.5);
+    ctx.fill();
+    drawRoundedRect(ctx, 1, 3, 5, 6.5, 2.5);
+    ctx.fill();
+    ctx.fillStyle = '#F8FAFC';
+    drawRoundedRect(ctx, -6.5, 7.5, 5.5, 3, 1.5);
+    ctx.fill();
+    drawRoundedRect(ctx, 1, 7.5, 5.5, 3, 1.5);
+    ctx.fill();
+  } else {
+    const legSwing = walkCycle * 2.6;
+    ctx.fillStyle = '#1E293B';
+    drawRoundedRect(ctx, -5.8, 4.5 + legSwing * 0.5, 4.8, 7.2, 2.2);
+    ctx.fill();
+    drawRoundedRect(ctx, 1, 4.5 - legSwing * 0.5, 4.8, 7.2, 2.2);
+    ctx.fill();
+    ctx.fillStyle = '#F8FAFC';
+    drawRoundedRect(ctx, -6.2, 9.6 + legSwing * 0.5, 5.4, 2.8, 1.4);
+    ctx.fill();
+    drawRoundedRect(ctx, 0.8, 9.6 - legSwing * 0.5, 5.4, 2.8, 1.4);
+    ctx.fill();
+  }
 
-  ctx.fillStyle = player.avatar.uniformColor || '#0F2547';
-  ctx.fillRect(-7, -5, 14, 11);
-  ctx.fillStyle = HOUSE_COLORS[player.house] || '#F59E0B';
-  ctx.fillRect(-7, -5, 14, 3);
-
+  // Backpack behind torso
   if (player.avatar.accessory === 'acc_backpack') {
     ctx.fillStyle = '#2563EB';
-    ctx.fillRect(player.dir === 'right' ? -10 : 6, -4, 4, 9);
+    const bx = player.dir === 'right' ? -10.5 : 5.5;
+    drawRoundedRect(ctx, bx, -4, 5, 9.5, 2.5);
+    ctx.fill();
   }
 
+  // Articulated Arms
+  const armSwing = isSitting ? 0 : walkCycle * 2.4;
+  const waveLift = isWaving ? -9 + Math.sin(timeSec * 18) * 3.5 : 0;
+  ctx.fillStyle = player.avatar.uniformColor || '#0F2547';
+  drawRoundedRect(ctx, -9.8, -4.5 - armSwing * 0.5, 3.6, 8.2, 1.8);
+  ctx.fill();
+  drawRoundedRect(ctx, 6.2, -4.5 + armSwing * 0.5 + waveLift * 0.6, 3.6, 8.2, 1.8);
+  ctx.fill();
   ctx.fillStyle = player.avatar.skinTone || '#F1C27D';
-  ctx.fillRect(-6, -15, 12, 10);
+  ctx.beginPath();
+  ctx.arc(-8, 4 - armSwing * 0.5, 2, 0, Math.PI * 2);
+  ctx.arc(8, 4 + armSwing * 0.5 + waveLift, 2, 0, Math.PI * 2);
+  ctx.fill();
 
-  ctx.fillStyle = player.avatar.hairColor || '#1E293B';
-  ctx.fillRect(-7, -17, 14, 4);
-  if (player.avatar.hairStyle === 'bob' || player.avatar.hairStyle === 'ponytail') {
-    ctx.fillRect(-7, -14, 2, 7);
-    ctx.fillRect(5, -14, 2, 7);
-  } else if (player.avatar.hairStyle === 'spiky') {
-    ctx.fillRect(-5, -19, 3, 2);
-    ctx.fillRect(1, -19, 3, 2);
-  }
+  // Modern Uniform Torso with House Trim & Collar
+  ctx.fillStyle = player.avatar.uniformColor || '#0F2547';
+  drawRoundedRect(ctx, -7, -5.5, 14, 11.5, 4);
+  ctx.fill();
+  // Soft top highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  drawRoundedRect(ctx, -6.2, -5.2, 12.4, 4, 2.5);
+  ctx.fill();
+  // House stripe / tie
+  ctx.fillStyle = HOUSE_COLORS[player.house] || '#F59E0B';
+  drawRoundedRect(ctx, -1.6, -4.5, 3.2, 7.5, 1.5);
+  ctx.fill();
+  ctx.fillStyle = '#FFFFFF';
+  ctx.beginPath();
+  ctx.moveTo(-4, -5.5);
+  ctx.lineTo(0, -2.5);
+  ctx.lineTo(4, -5.5);
+  ctx.closePath();
+  ctx.fill();
 
-  ctx.fillStyle = '#0F172A';
+  // Chibi Rounded Head
+  ctx.fillStyle = player.avatar.skinTone || '#F1C27D';
+  drawRoundedRect(ctx, -7.2, -18, 14.4, 12.8, 6);
+  ctx.fill();
+
+  // Soft cheek blush & expression
   if (player.dir !== 'up') {
-    const eyeShift = player.dir === 'left' ? -2 : player.dir === 'right' ? 2 : 0;
-    ctx.fillRect(-3 + eyeShift, -11, 2, 2);
-    ctx.fillRect(2 + eyeShift, -11, 2, 2);
-  }
+    const eyeShift = player.dir === 'left' ? -2.1 : player.dir === 'right' ? 2.1 : 0;
+    ctx.fillStyle = 'rgba(244, 114, 182, 0.32)';
+    ctx.beginPath();
+    ctx.ellipse(-4.2 + eyeShift * 0.7, -9.2, 1.9, 1.1, 0, 0, Math.PI * 2);
+    ctx.ellipse(4.2 + eyeShift * 0.7, -9.2, 1.9, 1.1, 0, 0, Math.PI * 2);
+    ctx.fill();
 
-  if (player.avatar.accessory === 'acc_glasses') {
-    ctx.strokeStyle = '#334155';
+    // Natural eye blink every ~3.4 seconds
+    const blinkCycle = (timeSec + Math.abs(px * 0.017)) % 3.4;
+    const isBlinking = blinkCycle > 3.26;
+    if (isBlinking) {
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-4.2 + eyeShift, -11.4);
+      ctx.lineTo(-1.4 + eyeShift, -11.4);
+      ctx.moveTo(1.4 + eyeShift, -11.4);
+      ctx.lineTo(4.2 + eyeShift, -11.4);
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.ellipse(-2.8 + eyeShift, -11.4, 1.5, 1.9, 0, 0, Math.PI * 2);
+      ctx.ellipse(2.8 + eyeShift, -11.4, 1.5, 1.9, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Specular iris catchlights
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(-3.2 + eyeShift, -12.1, 0.65, 0, Math.PI * 2);
+      ctx.arc(2.4 + eyeShift, -12.1, 0.65, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle smile
+    ctx.strokeStyle = 'rgba(124, 45, 18, 0.7)';
     ctx.lineWidth = 1;
-    ctx.strokeRect(-4, -12, 4, 3);
-    ctx.strokeRect(1, -12, 4, 3);
+    ctx.beginPath();
+    ctx.arc(eyeShift * 0.7, -8.3, 1.8, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
   }
 
+  // Layered Modern Hairstyles
+  const hairCol = player.avatar.hairColor || '#1E293B';
+  ctx.fillStyle = hairCol;
+  drawRoundedRect(ctx, -7.8, -19.8, 15.6, 5.8, 4);
+  ctx.fill();
+  if (player.avatar.hairStyle === 'bob') {
+    drawRoundedRect(ctx, -8.2, -17.5, 3, 10, 2);
+    ctx.fill();
+    drawRoundedRect(ctx, 5.2, -17.5, 3, 10, 2);
+    ctx.fill();
+  } else if (player.avatar.hairStyle === 'ponytail') {
+    drawRoundedRect(ctx, -7.8, -17.5, 2.6, 8, 1.5);
+    ctx.fill();
+    drawRoundedRect(ctx, 5.2, -17.5, 2.6, 8, 1.5);
+    ctx.fill();
+    const tailX = player.dir === 'right' ? -10.5 : 7.5;
+    drawRoundedRect(ctx, tailX, -15 + walkCycle * 0.8, 3.6, 8.5, 2);
+    ctx.fill();
+  } else if (player.avatar.hairStyle === 'spiky') {
+    ctx.beginPath();
+    ctx.moveTo(-6, -18.5);
+    ctx.lineTo(-3.5, -23);
+    ctx.lineTo(-0.5, -19);
+    ctx.lineTo(2, -23.2);
+    ctx.lineTo(5, -19);
+    ctx.lineTo(7, -22);
+    ctx.lineTo(7.5, -18.5);
+    ctx.closePath();
+    ctx.fill();
+  } else if (player.avatar.hairStyle === 'curly') {
+    for (const cx of [-6, -2, 2, 6]) {
+      ctx.beginPath();
+      ctx.arc(cx, -18.5, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Glasses
+  if (player.avatar.accessory === 'acc_glasses' && player.dir !== 'up') {
+    const eyeShift = player.dir === 'left' ? -2 : player.dir === 'right' ? 2 : 0;
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1.1;
+    ctx.fillStyle = 'rgba(186, 230, 253, 0.25)';
+    drawRoundedRect(ctx, -5 + eyeShift, -13.3, 4.4, 3.6, 1.4);
+    ctx.fill();
+    ctx.stroke();
+    drawRoundedRect(ctx, 0.6 + eyeShift, -13.3, 4.4, 3.6, 1.4);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Hats
   if (player.avatar.hat === 'hat_varsity') {
     ctx.fillStyle = '#0F2547';
-    ctx.fillRect(-7, -19, 14, 3);
+    drawRoundedRect(ctx, -7.8, -22, 15.6, 4.2, 2.5);
+    ctx.fill();
     ctx.fillStyle = '#F59E0B';
-    ctx.fillRect(-4, -19, 10, 2);
+    const brimX = player.dir === 'left' ? -10 : -4;
+    drawRoundedRect(ctx, brimX, -20.5, 12, 2.2, 1.2);
+    ctx.fill();
   } else if (player.avatar.hat === 'hat_grad') {
     ctx.fillStyle = '#1E293B';
-    ctx.fillRect(-9, -19, 18, 3);
+    drawRoundedRect(ctx, -9.5, -22.2, 19, 3.4, 1.5);
+    ctx.fill();
     ctx.fillStyle = '#F59E0B';
-    ctx.fillRect(6, -17, 2, 5);
+    ctx.fillRect(6.5, -19.5, 1.8, 5.5);
   } else if (player.avatar.hat === 'hat_crown') {
     ctx.fillStyle = '#F59E0B';
-    ctx.fillRect(-6, -21, 12, 4);
-    ctx.fillRect(-6, -23, 3, 2);
-    ctx.fillRect(-1, -23, 3, 2);
-    ctx.fillRect(3, -23, 3, 2);
+    ctx.beginPath();
+    ctx.moveTo(-6, -19.5);
+    ctx.lineTo(-6.5, -24.5);
+    ctx.lineTo(-2.5, -21.5);
+    ctx.lineTo(0, -25.5);
+    ctx.lineTo(2.5, -21.5);
+    ctx.lineTo(6.5, -24.5);
+    ctx.lineTo(6, -19.5);
+    ctx.closePath();
+    ctx.fill();
   }
 
   ctx.restore();
 
-  // Gather-style nametag pill
+  // Frosted Glass Nameplate Pill
   ctx.save();
   ctx.font = '600 10px "Public Sans", sans-serif';
   ctx.textAlign = 'left';
@@ -668,24 +1117,26 @@ function drawPixelAvatar(
   const label = `${shortName} · ${gradeShort}`;
   const textW = ctx.measureText(label).width;
   const pillW = textW + 22;
-  const pillH = 16;
-  const pillX = Math.round(x - pillW / 2);
-  const pillY = Math.round(y - 32 * s - 10);
+  const pillH = 17;
+  const pillX = x - pillW / 2;
+  const pillY = y - 34 * s - 10;
 
-  ctx.fillStyle = isSelf ? 'rgba(15, 37, 71, 0.92)' : 'rgba(17, 24, 39, 0.88)';
-  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 8);
+  ctx.fillStyle = isSelf ? 'rgba(15, 37, 71, 0.85)' : 'rgba(15, 23, 42, 0.78)';
+  drawRoundedRect(ctx, pillX, pillY, pillW, pillH, 8.5);
   ctx.fill();
+  ctx.strokeStyle = isSelf ? 'rgba(251, 191, 36, 0.55)' : 'rgba(255, 255, 255, 0.18)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
 
   ctx.fillStyle = player.voiceEnabled ? '#38BDF8' : '#22C55E';
   ctx.beginPath();
-  ctx.arc(pillX + 8, pillY + pillH / 2, 3, 0, Math.PI * 2);
+  ctx.arc(pillX + 8.5, pillY + pillH / 2, 2.8, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(label, pillX + 14, pillY + 11);
+  ctx.fillText(label, pillX + 14.5, pillY + 11.8);
   ctx.restore();
 
-  // RPG Comic Speech Bubble when player just spoke
   if (speechText) {
     drawComicSpeechBubble(ctx, x, pillY, speechText);
   }
@@ -709,18 +1160,35 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
   onFloorStep,
   onCollectCoin,
   onRoomAction,
+  onBoardInteract,
+  onToast,
+  onNearbyPromptChange,
+  interactTriggerSeq = 0,
+  emoteWaveSeq = 0,
   dpadDir,
   joystickInput,
-  isFullscreen = false,
   cameraMode = 'closeup',
+  zoomScale = 1,
+  onZoomScaleChange,
 }) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const viewportSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 1280, h: 720, dpr: 1 });
   const keysRef = useRef<Record<string, boolean>>({});
   const walkTargetRef = useRef<{ x: number; y: number } | null>(null);
   const doorCooldownUntilRef = useRef<number>(0);
   const teleportFlashRef = useRef<number>(0);
   const prevInsideIdRef = useRef<string | null>(null);
-  const camRef = useRef<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 2.35 });
+  const camRef = useRef<{ x: number; y: number; zoom: number; scale: number }>({ x: 0, y: 0, zoom: 3.2, scale: 3.2 });
+  const sittingPropIdRef = useRef<string | null>(null);
+  const waveUntilRef = useRef<number>(0);
+  const propPulseRef = useRef<Record<string, number>>({});
+  const particlesRef = useRef<FloatingParticle[]>([]);
+  const shotsRef = useRef<BasketballShot[]>([]);
+  const nearbyPromptRef = useRef<NearbyPrompt | null>(null);
+  const interactActionRef = useRef<(() => void) | null>(null);
+  const lastInteractSeqRef = useRef<number>(interactTriggerSeq);
+  const lastWaveSeqRef = useRef<number>(emoteWaveSeq);
 
   const stateRef = useRef({
     building,
@@ -737,6 +1205,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     dpadDir,
     joystickInput,
     cameraMode,
+    zoomScale,
   });
 
   stateRef.current = {
@@ -754,6 +1223,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     dpadDir,
     joystickInput,
     cameraMode,
+    zoomScale,
   };
 
   const callbacksRef = useRef({
@@ -763,6 +1233,9 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     onFloorStep,
     onCollectCoin,
     onRoomAction,
+    onBoardInteract,
+    onToast,
+    onNearbyPromptChange,
   });
   callbacksRef.current = {
     onMove,
@@ -771,39 +1244,66 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     onFloorStep,
     onCollectCoin,
     onRoomAction,
+    onBoardInteract,
+    onToast,
+    onNearbyPromptChange,
   };
+
+  // Trigger wave emote when HUD emote button is pressed
+  useEffect(() => {
+    if (emoteWaveSeq !== lastWaveSeqRef.current) {
+      lastWaveSeqRef.current = emoteWaveSeq;
+      waveUntilRef.current = performance.now() + 1800;
+      playCampusSfx('ui_click');
+    }
+  }, [emoteWaveSeq]);
+
+  // Trigger nearby interaction when HUD action button is pressed
+  useEffect(() => {
+    if (interactTriggerSeq !== lastInteractSeqRef.current) {
+      lastInteractSeqRef.current = interactTriggerSeq;
+      unlockCampusAudio();
+      interactActionRef.current?.();
+    }
+  }, [interactTriggerSeq]);
+
+  // Full-viewport ResizeObserver for razor-sharp edge-to-edge Roblox-like rendering
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+
+    const updateSize = () => {
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(320, Math.round(rect.width));
+      const h = Math.max(240, Math.round(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewportSizeRef.current = { w, h, dpr };
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    };
+
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(container);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes((e.target as HTMLElement)?.tagName)) return;
+      unlockCampusAudio();
       keysRef.current[e.code] = true;
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) {
         e.preventDefault();
       }
       if (e.code === 'KeyE' || e.code === 'Space') {
-        const st = stateRef.current;
-        if (st.insideRoom) {
-          if (st.insideRoom.minigameId) {
-            callbacksRef.current.onRoomAction(st.insideRoom.id);
-          } else {
-            const out = getOutsideDoorSpot(st.insideRoom, st.building.gridWidth, st.building.gridHeight);
-            doorCooldownUntilRef.current = performance.now() + 900;
-            teleportFlashRef.current = 1;
-            callbacksRef.current.onExitRoom(out.x, out.y);
-          }
-        } else {
-          const me = st.players.find((p) => p.id === st.selfId);
-          if (me) {
-            const near = st.building.rooms.find(
-              (r) => r.floor === st.floor && Math.hypot(me.x - r.doorX, me.y - r.doorY) < 1.8,
-            );
-            if (near) {
-              doorCooldownUntilRef.current = performance.now() + 900;
-              teleportFlashRef.current = 1;
-              callbacksRef.current.onEnterRoom(near);
-            }
-          }
-        }
+        e.preventDefault();
+        interactActionRef.current?.();
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -826,13 +1326,32 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     let rafId = 0;
     let lastTime = performance.now();
     let lastNetworkEmit = 0;
+    let lastStepSfxAt = 0;
     const localPos = { x: 6, y: 10.7, dir: 'down' as LivePlayer['dir'], floor };
 
-    const rainDrops = Array.from({ length: 70 }, () => ({
+    const rainDrops = Array.from({ length: 85 }, () => ({
       x: Math.random() * building.gridWidth * TILE,
       y: Math.random() * building.gridHeight * TILE,
       speed: 240 + Math.random() * 140,
     }));
+
+    const spawnParticles = (gx: number, gy: number, color: string, count: number, text?: string) => {
+      for (let i = 0; i < count; i++) {
+        const ang = (Math.PI * 2 * i) / Math.max(1, count) + Math.random() * 0.6;
+        const spd = 20 + Math.random() * 40;
+        particlesRef.current.push({
+          x: gx * TILE,
+          y: gy * TILE,
+          vx: Math.cos(ang) * spd,
+          vy: Math.sin(ang) * spd - 24,
+          color,
+          life: 0.9,
+          maxLife: 0.9,
+          size: 3 + Math.random() * 2,
+          text: i === 0 ? text : undefined,
+        });
+      }
+    };
 
     const resolveOverworldStep = (
       px: number,
@@ -841,7 +1360,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       ny: number,
       rooms: CampusRoom[],
     ): { x: number; y: number } => {
-      // Allow doorway pocket near doorX/doorY to trigger teleport smoothly
       const isDoorPocket = (tx: number, ty: number, r: CampusRoom) =>
         Math.hypot(tx - r.doorX, ty - r.doorY) < 0.7;
 
@@ -852,7 +1370,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           break;
         }
       }
-
       let outY = ny;
       for (const r of rooms) {
         if (!isDoorPocket(outX, outY, r) && pointHitsBox(outX, outY, PLAYER_RADIUS, r)) {
@@ -860,7 +1377,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           break;
         }
       }
-
       return { x: outX, y: outY };
     };
 
@@ -884,7 +1400,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           break;
         }
       }
-
       let outY = Math.max(minY, Math.min(maxY, ny));
       for (const b of boxes) {
         if (pointHitsBox(outX, outY, PLAYER_RADIUS, b)) {
@@ -901,6 +1416,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const st = stateRef.current;
       const timeSec = now / 1000;
       const floorRooms = st.building.rooms.filter((r) => r.floor === st.floor);
+      const activeProps = st.insideRoom ? getInteriorProps(st.insideRoom) : getOverworldProps(st.floor, floorRooms);
 
       // Handle Room Entry / Exit Teleport Positioning
       let snapCamera = false;
@@ -908,13 +1424,13 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       if (prevInsideIdRef.current !== currentInsideId) {
         const prevId = prevInsideIdRef.current;
         prevInsideIdRef.current = currentInsideId;
+        sittingPropIdRef.current = null;
         walkTargetRef.current = null;
         teleportFlashRef.current = 1;
         doorCooldownUntilRef.current = now + 950;
         snapCamera = true;
 
         if (st.insideRoom) {
-          // Spawn inside room just above Exit Door Mat
           localPos.x = 16;
           localPos.y = 15.8;
           localPos.dir = 'up';
@@ -929,10 +1445,10 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
       }
 
-      // Sync external floor jump & guarantee spawn isn't inside solid wall
       const me = st.players.find((p) => p.id === st.selfId);
       if (localPos.floor !== st.floor) {
         localPos.floor = st.floor;
+        sittingPropIdRef.current = null;
         snapCamera = true;
         if (!st.insideRoom && me && me.floor === st.floor) {
           localPos.x = me.x;
@@ -941,8 +1457,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         walkTargetRef.current = null;
       }
 
-      if (!st.insideRoom) {
-        // Ensure never trapped inside solid building wall on spawn
+      if (!st.insideRoom && !sittingPropIdRef.current) {
         for (const r of floorRooms) {
           if (pointHitsBox(localPos.x, localPos.y, PLAYER_RADIUS * 0.8, r)) {
             const safe = getOutsideDoorSpot(r, st.building.gridWidth, st.building.gridHeight);
@@ -955,7 +1470,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
       let activeInputMoving = false;
 
-      // Movement step
       if (me && !me.frozen) {
         let dx = 0;
         let dy = 0;
@@ -976,6 +1490,10 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
 
         if (dx !== 0 || dy !== 0) {
+          if (sittingPropIdRef.current) {
+            sittingPropIdRef.current = null;
+            playCampusSfx('stand');
+          }
           walkTargetRef.current = null;
           activeInputMoving = true;
           const len = Math.hypot(dx, dy);
@@ -993,6 +1511,10 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           if (Math.abs(dx) > Math.abs(dy)) localPos.dir = dx > 0 ? 'right' : 'left';
           else localPos.dir = dy > 0 ? 'down' : 'up';
         } else if (walkTargetRef.current) {
+          if (sittingPropIdRef.current) {
+            sittingPropIdRef.current = null;
+            playCampusSfx('stand');
+          }
           const tdx = walkTargetRef.current.x - localPos.x;
           const tdy = walkTargetRef.current.y - localPos.y;
           const dist = Math.hypot(tdx, tdy);
@@ -1017,14 +1539,33 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           }
         }
 
-        // Check Door Teleportation Triggers
-        if (now > doorCooldownUntilRef.current) {
+        // Surface-aware stride footsteps SFX
+        if (activeInputMoving && !sittingPropIdRef.current && now - lastStepSfxAt > 275) {
+          lastStepSfxAt = now;
+          if (st.insideRoom?.category === 'court' || st.floor === 'RD') {
+            playCampusSfx('step_court');
+          } else if (st.insideRoom?.category === 'library' || st.insideRoom?.category === 'lounge' || st.insideRoom?.category === 'lobby') {
+            playCampusSfx('step_wood');
+          } else if (
+            !st.insideRoom &&
+            st.floor === 'G' &&
+            (localPos.y < 8.1 || localPos.y > 12.9) &&
+            (localPos.x < 10.4 || localPos.x > 23.6)
+          ) {
+            playCampusSfx('step_grass');
+          } else {
+            playCampusSfx('step_tile');
+          }
+        }
+
+        // Auto Door / Stairs Triggers
+        if (now > doorCooldownUntilRef.current && !sittingPropIdRef.current) {
           if (st.insideRoom) {
-            // Walk onto Exit Door Mat -> teleport back to hallway outside room door
             if (Math.abs(localPos.x - 16) < 1.65 && localPos.y > 17.2) {
               doorCooldownUntilRef.current = now + 950;
               teleportFlashRef.current = 1;
               const out = getOutsideDoorSpot(st.insideRoom, st.building.gridWidth, st.building.gridHeight);
+              playCampusSfx('door_exit');
               callbacksRef.current.onExitRoom(out.x, out.y);
             } else if (st.insideRoom.category === 'stairs' || st.insideRoom.category === 'elevator') {
               const order: FloorId[] = ['G', 'M', '2F', '3F', 'RD'];
@@ -1032,25 +1573,25 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
               if (Math.hypot(localPos.x - 11, localPos.y - 8.5) < 1.6 && idx < order.length - 1) {
                 doorCooldownUntilRef.current = now + 1100;
                 teleportFlashRef.current = 1;
+                playCampusSfx('teleport');
                 callbacksRef.current.onFloorStep(order[idx + 1]);
               } else if (Math.hypot(localPos.x - 21, localPos.y - 8.5) < 1.6 && idx > 0) {
                 doorCooldownUntilRef.current = now + 1100;
                 teleportFlashRef.current = 1;
+                playCampusSfx('teleport');
                 callbacksRef.current.onFloorStep(order[idx - 1]);
               }
-            } else if (
-              st.insideRoom.minigameId &&
-              Math.hypot(localPos.x - 16, localPos.y - 13.3) < 1.5
-            ) {
+            } else if (st.insideRoom.minigameId && Math.hypot(localPos.x - 16, localPos.y - 13.3) < 1.45) {
               doorCooldownUntilRef.current = now + 1800;
+              playCampusSfx('success');
               callbacksRef.current.onRoomAction(st.insideRoom.id);
             }
           } else {
-            // Walk into any Room's Doorway -> teleport into that room!
             for (const r of floorRooms) {
               if (Math.hypot(localPos.x - r.doorX, localPos.y - r.doorY) < 0.72) {
                 doorCooldownUntilRef.current = now + 950;
                 teleportFlashRef.current = 1;
+                playCampusSfx('door_open');
                 callbacksRef.current.onEnterRoom(r);
                 break;
               }
@@ -1061,7 +1602,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         if (activeInputMoving && now - lastNetworkEmit > 55) {
           lastNetworkEmit = now;
           if (st.insideRoom) {
-            // Map interior coords to room's world coords so occupancy & proximity stay exact
             const normX = localPos.x / st.building.gridWidth;
             const normY = localPos.y / st.building.gridHeight;
             const wx = st.insideRoom.x + 0.5 + normX * Math.max(1, st.insideRoom.w - 1);
@@ -1075,28 +1615,167 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         if (!st.insideRoom) {
           for (const drop of st.chaos.coinDrops) {
             if (drop.floor === st.floor && Math.hypot(drop.x - localPos.x, drop.y - localPos.y) < 0.9) {
+              playCampusSfx('coin');
+              spawnParticles(drop.x, drop.y, '#F59E0B', 8, `+${drop.value}`);
               callbacksRef.current.onCollectCoin(drop.id);
             }
           }
         }
       }
 
+      // Evaluate closest Interactive Prop or Doorway for [E] Prompt & Handler
+      let bestPrompt: NearbyPrompt | null = null;
+      let bestHandler: (() => void) | null = null;
+
+      if (sittingPropIdRef.current) {
+        bestPrompt = { id: 'stand_up', label: 'Stand Up', kind: 'sit' };
+        bestHandler = () => {
+          sittingPropIdRef.current = null;
+          playCampusSfx('stand');
+        };
+      } else {
+        let closestProp: InteractiveProp | null = null;
+        let closestDist = 99;
+        for (const prop of activeProps) {
+          const d = Math.hypot(localPos.x - prop.x, localPos.y - prop.y);
+          if (d <= (prop.reach ?? 1.7) && d < closestDist) {
+            closestDist = d;
+            closestProp = prop;
+          }
+        }
+
+        if (closestProp) {
+          const prop = closestProp;
+          bestPrompt = { id: prop.id, label: prop.label, kind: prop.kind };
+          bestHandler = () => {
+            propPulseRef.current[prop.id] = timeSec;
+            if (prop.kind === 'sit' && prop.seatX !== undefined && prop.seatY !== undefined) {
+              sittingPropIdRef.current = prop.id;
+              localPos.x = prop.seatX;
+              localPos.y = prop.seatY;
+              localPos.dir = prop.seatDir || 'down';
+              walkTargetRef.current = null;
+              playCampusSfx('sit');
+              spawnParticles(localPos.x, localPos.y - 0.5, '#F59E0B', 5);
+            } else if (prop.kind === 'hoop') {
+              playCampusSfx('hoop_shoot');
+              const scored = Math.random() > 0.22;
+              shotsRef.current.push({
+                startX: localPos.x,
+                startY: localPos.y - 0.6,
+                targetX: prop.x,
+                targetY: prop.y - 0.55,
+                progress: 0,
+                scored,
+                swished: false,
+              });
+            } else if (prop.kind === 'board') {
+              playCampusSfx('board_peek');
+              spawnParticles(prop.x, prop.y, '#38BDF8', 6);
+              callbacksRef.current.onBoardInteract?.(st.insideRoom ? st.insideRoom.name : `Floor ${st.floor} Board`);
+            } else if (prop.kind === 'locker') {
+              playCampusSfx('locker');
+              spawnParticles(prop.x, prop.y, '#60A5FA', 6, 'Click!');
+              callbacksRef.current.onToast?.('Checked hallway locker!');
+            } else if (prop.kind === 'fountain') {
+              playCampusSfx('fountain');
+              spawnParticles(prop.x, prop.y, '#38BDF8', 12, 'Splash!');
+              callbacksRef.current.onToast?.('Splashed cool water at the HHCA Courtyard Fountain.');
+            } else if (prop.kind === 'piano') {
+              playCampusSfx('piano');
+              spawnParticles(prop.x, prop.y - 0.6, '#F59E0B', 5, '♪ ♫');
+            } else if (prop.kind === 'canteen') {
+              playCampusSfx('canteen_snack');
+              spawnParticles(prop.x, prop.y - 0.4, '#F97316', 8, 'Yum!');
+              callbacksRef.current.onToast?.('Grabbed a warm snack from the Canteen counter!');
+            }
+          };
+        } else if (st.insideRoom) {
+          if (st.insideRoom.minigameId && Math.hypot(localPos.x - 16, localPos.y - 13.3) < 2.2) {
+            const roomId = st.insideRoom.id;
+            bestPrompt = { id: 'station', label: 'Use Room Activity', kind: 'minigame' };
+            bestHandler = () => {
+              playCampusSfx('success');
+              callbacksRef.current.onRoomAction(roomId);
+            };
+          } else if (Math.hypot(localPos.x - 16, localPos.y - 17.8) < 2.5) {
+            const r = st.insideRoom;
+            bestPrompt = { id: 'exit_door', label: 'Exit to Hallway', kind: 'door' };
+            bestHandler = () => {
+              const out = getOutsideDoorSpot(r, st.building.gridWidth, st.building.gridHeight);
+              doorCooldownUntilRef.current = performance.now() + 900;
+              teleportFlashRef.current = 1;
+              playCampusSfx('door_exit');
+              callbacksRef.current.onExitRoom(out.x, out.y);
+            };
+          }
+        } else {
+          const nearDoorRoom = floorRooms.find(
+            (r) => Math.hypot(localPos.x - r.doorX, localPos.y - r.doorY) < 1.9,
+          );
+          if (nearDoorRoom) {
+            bestPrompt = { id: `door_${nearDoorRoom.id}`, label: `Enter ${nearDoorRoom.name}`, kind: 'door' };
+            bestHandler = () => {
+              doorCooldownUntilRef.current = performance.now() + 900;
+              teleportFlashRef.current = 1;
+              playCampusSfx('door_open');
+              callbacksRef.current.onEnterRoom(nearDoorRoom);
+            };
+          }
+        }
+      }
+
+      interactActionRef.current = bestHandler;
+      if (
+        nearbyPromptRef.current?.id !== bestPrompt?.id ||
+        nearbyPromptRef.current?.label !== bestPrompt?.label
+      ) {
+        nearbyPromptRef.current = bestPrompt;
+        callbacksRef.current.onNearbyPromptChange?.(bestPrompt);
+      }
+
+      // Viewport & Camera Setup (full-bleed edge-to-edge canvas with 3.2x close-up camera!)
+      const { w: viewCssW, h: viewCssH, dpr } = viewportSizeRef.current;
       const W = st.building.gridWidth * TILE;
       const H = st.building.gridHeight * TILE;
-      ctx.imageSmoothingEnabled = false;
-      ctx.clearRect(0, 0, W, H);
 
-      // Update smooth clamped RPG camera
-      const targetZoom = st.cameraMode === 'overview' ? 1 : st.insideRoom ? 1.7 : 2.35;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.clearRect(0, 0, viewCssW, viewCssH);
+
+      const containScale = Math.min(viewCssW / W, viewCssH / H);
+      const coverScale = Math.max(viewCssW / W, viewCssH / H);
+      const targetZoom =
+        st.cameraMode === 'overview'
+          ? 1
+          : (st.insideRoom ? 2.45 : 3.2) * Math.max(0.6, Math.min(1.5, st.zoomScale));
+
       const cam = camRef.current;
       const camAlpha = snapCamera ? 1 : Math.min(1, dt * 10);
       cam.zoom = cam.zoom + (targetZoom - cam.zoom) * camAlpha;
-      const viewW = st.building.gridWidth / cam.zoom;
-      const viewH = st.building.gridHeight / cam.zoom;
-      const tCamX = Math.max(0, Math.min(st.building.gridWidth - viewW, localPos.x - viewW / 2));
-      const tCamY = Math.max(0, Math.min(st.building.gridHeight - viewH, localPos.y - viewH / 2));
-      cam.x = cam.x + (tCamX - cam.x) * camAlpha;
-      cam.y = cam.y + (tCamY - cam.y) * camAlpha;
+
+      const effectiveScale =
+        st.cameraMode === 'overview' ? containScale * cam.zoom : coverScale * (cam.zoom / 1.0);
+      cam.scale = effectiveScale;
+
+      const visibleWorldW = viewCssW / effectiveScale;
+      const visibleWorldH = viewCssH / effectiveScale;
+
+      const targetCamPxX =
+        visibleWorldW >= W
+          ? (W - visibleWorldW) / 2
+          : Math.max(0, Math.min(W - visibleWorldW, localPos.x * TILE - visibleWorldW / 2));
+      const targetCamPxY =
+        visibleWorldH >= H
+          ? (H - visibleWorldH) / 2
+          : Math.max(0, Math.min(H - visibleWorldH, localPos.y * TILE - visibleWorldH / 2));
+
+      cam.x = cam.x + (targetCamPxX - cam.x) * camAlpha;
+      cam.y = cam.y + (targetCamPxY - cam.y) * camAlpha;
+
+      // Dark slate backdrop when Overview mode shows letterbox around map
+      ctx.fillStyle = '#0B1324';
+      ctx.fillRect(0, 0, viewCssW, viewCssH);
 
       const recentChatMap = new Map<string, string>();
       const cutoff = Date.now() - 5500;
@@ -1106,16 +1785,21 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
       }
 
-      // Apply Close-Up Camera Transform to World
+      // World Space Transform
       ctx.save();
-      ctx.scale(cam.zoom, cam.zoom);
-      ctx.translate(-cam.x * TILE, -cam.y * TILE);
+      ctx.scale(effectiveScale, effectiveScale);
+      ctx.translate(-cam.x, -cam.y);
+
+      const isWavingNow = now < waveUntilRef.current;
 
       if (st.insideRoom) {
-        // FULL-CANVAS ZOOMED RPG ROOM INTERIOR VIEW
         drawZoomedRoomInterior(ctx, st.insideRoom, W, H, timeSec);
 
-        // Players inside this room
+        // Draw Interactive Interior Props
+        for (const prop of activeProps) {
+          drawPropVisual(ctx, prop, bestPrompt?.id === prop.id, timeSec, propPulseRef.current[prop.id] || -10);
+        }
+
         const roomPeers = st.players
           .filter((p) => p.roomId === st.insideRoom?.id || p.id === st.selfId)
           .map((p) => {
@@ -1130,49 +1814,52 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
         for (const p of roomPeers) {
           const isSelf = p.id === st.selfId;
-          const bob = isSelf && activeInputMoving ? Math.sin(timeSec * 14) * 2 : 0;
-          drawPixelAvatar(
+          drawModernChibiAvatar(
             ctx,
             p.x * TILE,
             p.y * TILE,
             p,
             isSelf,
-            bob,
+            isSelf && activeInputMoving,
+            isSelf && Boolean(sittingPropIdRef.current),
+            isSelf && isWavingNow,
             st.chaos.lowGravity,
             recentChatMap.get(p.id) || null,
             timeSec,
-            1.28,
+            1.2,
           );
         }
       } else {
-        // HALLWAY / FLOOR OVERWORLD WITH SOLID ROOMS & RPG STREET PROPS
         const snowy = st.timeWeather.weather === 'rainy' || st.timeWeather.weather === 'stormy';
         if (st.floor === 'RD') {
           ctx.fillStyle = '#CBD5E1';
           ctx.fillRect(0, 0, W, H);
+          ctx.fillStyle = '#E2E8F0';
+          for (let px = 0; px < W; px += 48) {
+            ctx.fillRect(px, 0, 1, H);
+          }
         } else if (st.floor === 'G') {
-          // Crisp cobblestone RPG path surrounded by lawn/snow edges
-          ctx.fillStyle = snowy ? '#E0F2FE' : '#DCEFE2';
+          ctx.fillStyle = snowy ? '#E0F2FE' : '#D4F1DC';
           ctx.fillRect(0, 0, W, H);
-          ctx.fillStyle = '#EAD7A7';
+          ctx.fillStyle = '#EFE0B9';
           ctx.fillRect(TILE * 0.8, TILE * 8.2, W - TILE * 1.6, TILE * 4.6);
           ctx.fillRect(TILE * 10.6, TILE * 0.8, TILE * 12.8, H - TILE * 1.6);
-          // Cobblestone tile pattern on path
-          ctx.fillStyle = '#DFC78F';
+          ctx.fillStyle = '#E2CEA0';
           for (let px = TILE; px < W - TILE; px += 24) {
             for (let py = TILE * 8.4; py < TILE * 12.6; py += 16) {
-              ctx.fillRect(px + ((py / 16) % 2) * 8, py, 14, 10);
+              drawRoundedRect(ctx, px + ((py / 16) % 2) * 8, py, 14, 10, 3);
+              ctx.fill();
             }
           }
-          drawPixelTree(ctx, W - 16, 48, 'pine', 0.85, snowy);
-          drawPixelTree(ctx, W - 16, 220, 'oak', 0.85, snowy);
-          drawPixelTree(ctx, 16, 190, 'pine', 0.8, snowy);
+          drawStyledTree(ctx, W - 20, 48, 'pine', 0.9, snowy, timeSec);
+          drawStyledTree(ctx, W - 20, 220, 'oak', 0.9, snowy, timeSec);
+          drawStyledTree(ctx, 20, 190, 'pine', 0.85, snowy, timeSec);
           drawStreetLamp(ctx, 9.6 * TILE, 9.5 * TILE, st.timeWeather.phase !== 'morning');
           drawStreetLamp(ctx, 23 * TILE, 11.4 * TILE, st.timeWeather.phase !== 'morning');
         } else {
           ctx.fillStyle = '#F5EAE0';
           ctx.fillRect(0, 0, W, H);
-          ctx.fillStyle = '#ECDDD0';
+          ctx.fillStyle = '#E8D9CA';
           for (let py = 0; py < H; py += 16) {
             ctx.fillRect(0, py, W, 1);
             const offset = (py / 16) % 2 === 0 ? 0 : 28;
@@ -1182,9 +1869,8 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           }
         }
 
-        // Draw Solid 2.5D Room Buildings
         for (const r of floorRooms) {
-          const nearDoor = Math.hypot(localPos.x - r.doorX, localPos.y - r.doorY) < 1.8;
+          const nearDoor = Math.hypot(localPos.x - r.doorX, localPos.y - r.doorY) < 1.9;
           drawOverworldRoomBlock(
             ctx,
             r,
@@ -1195,19 +1881,22 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           );
         }
 
-        // Walk destination ring
+        // Draw Hallway / Courtyard Interactive Props
+        for (const prop of activeProps) {
+          drawPropVisual(ctx, prop, bestPrompt?.id === prop.id, timeSec, propPulseRef.current[prop.id] || -10);
+        }
+
         if (walkTargetRef.current) {
           const tx = walkTargetRef.current.x * TILE;
           const ty = walkTargetRef.current.y * TILE;
-          const pulse = 5 + Math.sin(timeSec * 8) * 2;
-          ctx.strokeStyle = '#D97706';
+          const pulse = 5.5 + Math.sin(timeSec * 8) * 2;
+          ctx.strokeStyle = '#F59E0B';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(tx, ty, pulse, 0, Math.PI * 2);
           ctx.stroke();
         }
 
-        // A* / Evac Route
         const activeStep = st.routeSteps.find((s) => s.floor === st.floor);
         if (activeStep && activeStep.points.length > 1) {
           ctx.save();
@@ -1224,7 +1913,6 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           ctx.restore();
         }
 
-        // Chaos Coin Drops
         for (const drop of st.chaos.coinDrops) {
           if (drop.floor !== st.floor) continue;
           const bob = Math.sin(timeSec * 5 + drop.x) * 3;
@@ -1237,31 +1925,32 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           ctx.stroke();
         }
 
-        // Campus NPCs in hallway
         for (const npc of CAMPUS_NPCS) {
           if (npc.floor !== st.floor) continue;
           const nx = npc.x * TILE;
-          const ny = npc.y * TILE + Math.sin(timeSec * 2 + nx) * 1.5;
+          const ny = npc.y * TILE + Math.sin(timeSec * 2 + nx) * 1.3;
           ctx.fillStyle = '#0F2547';
-          ctx.fillRect(nx - 7, ny - 6, 14, 14);
+          drawRoundedRect(ctx, nx - 7, ny - 6, 14, 14, 4);
+          ctx.fill();
           ctx.fillStyle = '#F1C27D';
-          ctx.fillRect(nx - 6, ny - 16, 12, 10);
+          drawRoundedRect(ctx, nx - 6.5, ny - 17, 13, 11, 5);
+          ctx.fill();
           ctx.fillStyle = '#F59E0B';
-          ctx.fillRect(nx - 7, ny - 18, 14, 3);
+          drawRoundedRect(ctx, nx - 7, ny - 19, 14, 3.5, 2);
+          ctx.fill();
           ctx.save();
-          ctx.font = '600 10px "Public Sans", sans-serif';
+          ctx.font = '600 9.5px "Public Sans", sans-serif';
           const npcLabel = `${npc.name} · NPC`;
           const nw = ctx.measureText(npcLabel).width + 14;
-          ctx.fillStyle = 'rgba(15, 37, 71, 0.85)';
-          drawRoundedRect(ctx, nx - nw / 2, ny - 36, nw, 15, 7);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.8)';
+          drawRoundedRect(ctx, nx - nw / 2, ny - 37, nw, 15, 7);
           ctx.fill();
           ctx.fillStyle = '#FDE68A';
           ctx.textAlign = 'center';
-          ctx.fillText(npcLabel, nx, ny - 25);
+          ctx.fillText(npcLabel, nx, ny - 26.5);
           ctx.restore();
         }
 
-        // Players on current floor
         const floorPlayers = st.players
           .filter((p) => p.floor === st.floor)
           .map((p) => (p.id === st.selfId ? { ...p, x: localPos.x, y: localPos.y, dir: localPos.dir } : p))
@@ -1269,14 +1958,15 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
         for (const p of floorPlayers) {
           const isSelf = p.id === st.selfId;
-          const bob = isSelf && activeInputMoving ? Math.sin(timeSec * 14) * 2 : 0;
-          drawPixelAvatar(
+          drawModernChibiAvatar(
             ctx,
             p.x * TILE,
             p.y * TILE,
             p,
             isSelf,
-            bob,
+            isSelf && activeInputMoving,
+            isSelf && Boolean(sittingPropIdRef.current),
+            isSelf && isWavingNow,
             st.chaos.lowGravity,
             recentChatMap.get(p.id) || null,
             timeSec,
@@ -1285,36 +1975,83 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
       }
 
-      // Restore world camera transform before drawing screen-space overlays & HUD
+      // Live Animated Basketball Shots
+      const nextShots: BasketballShot[] = [];
+      for (const shot of shotsRef.current) {
+        shot.progress += dt * 1.45;
+        if (shot.progress >= 0.88 && !shot.swished) {
+          shot.swished = true;
+          if (shot.scored) {
+            playCampusSfx('hoop_swish');
+            spawnParticles(shot.targetX, shot.targetY, '#F59E0B', 12, 'SWISH!');
+            callbacksRef.current.onToast?.('Swish! Nice basketball shot!');
+          } else {
+            spawnParticles(shot.targetX, shot.targetY, '#94A3B8', 6, 'Clank!');
+          }
+        }
+        if (shot.progress < 1.05) {
+          const t = Math.min(1, shot.progress);
+          const bx = (shot.startX + (shot.targetX - shot.startX) * t) * TILE;
+          const arcLift = Math.sin(t * Math.PI) * 58;
+          const by = (shot.startY + (shot.targetY - shot.startY) * t) * TILE - arcLift;
+          ctx.fillStyle = '#EA580C';
+          ctx.beginPath();
+          ctx.arc(bx, by, 6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#7C2D12';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          nextShots.push(shot);
+        }
+      }
+      shotsRef.current = nextShots;
+
+      // Floating Sparkle & Feedback Particles
+      const nextParticles: FloatingParticle[] = [];
+      for (const pt of particlesRef.current) {
+        pt.life -= dt;
+        if (pt.life <= 0) continue;
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.vy += 40 * dt;
+        const alpha = Math.max(0, pt.life / pt.maxLife);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+        if (pt.text) {
+          ctx.font = '700 10px "Public Sans", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.strokeStyle = '#0F172A';
+          ctx.lineWidth = 2.5;
+          ctx.strokeText(pt.text, pt.x, pt.y - 6);
+          ctx.fillText(pt.text, pt.x, pt.y - 6);
+        }
+        ctx.restore();
+        nextParticles.push(pt);
+      }
+      particlesRef.current = nextParticles;
+
       ctx.restore();
 
-      if (st.insideRoom) {
-        ctx.save();
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
-        drawRoundedRect(ctx, 14, 12, 340, 28, 8);
-        ctx.fill();
-        ctx.fillStyle = '#FDE047';
-        ctx.font = '700 12px "Public Sans", sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText(`INSIDE: ${st.insideRoom.name} (${st.insideRoom.floor})`, 24, 30);
-        ctx.restore();
-      }
-
-      // Lighting & Weather Pass
+      // Screen-Space Atmosphere, Weather & Teleport Transitions
       if (st.timeWeather.phase === 'evening') {
-        ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
-        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(217, 119, 6, 0.12)';
+        ctx.fillRect(0, 0, viewCssW, viewCssH);
       } else if (st.timeWeather.phase === 'night') {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
-        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.30)';
+        ctx.fillRect(0, 0, viewCssW, viewCssH);
       }
 
       if ((st.timeWeather.weather === 'rainy' || st.timeWeather.weather === 'stormy') && !st.insideRoom) {
-        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.5)';
         ctx.lineWidth = 1.5;
         for (const r of rainDrops) {
-          r.y = (r.y + r.speed * dt) % H;
-          r.x = (r.x - 40 * dt + W) % W;
+          r.y = (r.y + r.speed * dt) % viewCssH;
+          r.x = (r.x - 40 * dt + viewCssW) % viewCssW;
           ctx.beginPath();
           ctx.moveTo(r.x, r.y);
           ctx.lineTo(r.x - 4, r.y + 10);
@@ -1324,21 +2061,20 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
       if (st.chaos.discoLights) {
         const hue = (timeSec * 160) % 360;
-        ctx.fillStyle = `hsla(${hue}, 85%, 55%, 0.18)`;
-        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = `hsla(${hue}, 85%, 55%, 0.16)`;
+        ctx.fillRect(0, 0, viewCssW, viewCssH);
       }
 
       if (st.emergency.active) {
         const pulse = (Math.sin(timeSec * 6) + 1) * 0.5;
         ctx.strokeStyle = `rgba(220, 38, 38, ${0.4 + pulse * 0.5})`;
         ctx.lineWidth = 8;
-        ctx.strokeRect(4, 4, W - 8, H - 8);
+        ctx.strokeRect(4, 4, viewCssW - 8, viewCssH - 8);
       }
 
-      // Brief RPG Teleport Fade Flash when entering/exiting doors
       if (teleportFlashRef.current > 0.01) {
         ctx.fillStyle = `rgba(15, 23, 42, ${teleportFlashRef.current * 0.85})`;
-        ctx.fillRect(0, 0, W, H);
+        ctx.fillRect(0, 0, viewCssW, viewCssH);
         teleportFlashRef.current = Math.max(0, teleportFlashRef.current - dt * 4.5);
       }
 
@@ -1350,33 +2086,50 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
   }, [building.gridWidth, building.gridHeight, floor]);
 
   const handleCanvasPointer = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    unlockCampusAudio();
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const canvasPxX = ((e.clientX - rect.left) / rect.width) * (building.gridWidth * TILE);
-    const canvasPxY = ((e.clientY - rect.top) / rect.height) * (building.gridHeight * TILE);
+    const clickCssX = e.clientX - rect.left;
+    const clickCssY = e.clientY - rect.top;
     const cam = camRef.current;
-    const gx = canvasPxX / (TILE * cam.zoom) + cam.x;
-    const gy = canvasPxY / (TILE * cam.zoom) + cam.y;
+    const gx = (cam.x + clickCssX / cam.scale) / TILE;
+    const gy = (cam.y + clickCssY / cam.scale) / TILE;
+
+    // If user clicked directly on/near an active prop inside reach, trigger it!
+    const st = stateRef.current;
+    const floorRooms = st.building.rooms.filter((r) => r.floor === st.floor);
+    const props = st.insideRoom ? getInteriorProps(st.insideRoom) : getOverworldProps(st.floor, floorRooms);
+    const clickedProp = props.find((p) => Math.hypot(p.x - gx, p.y - gy) < 1.15);
+    if (clickedProp && nearbyPromptRef.current?.id === clickedProp.id) {
+      interactActionRef.current?.();
+      return;
+    }
+
     walkTargetRef.current = { x: gx, y: gy };
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (!onZoomScaleChange) return;
+    const delta = e.deltaY > 0 ? -0.1 : 0.1;
+    const next = Math.max(0.65, Math.min(1.5, Math.round((zoomScale + delta) * 20) / 20));
+    onZoomScaleChange(next);
   };
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-[#0F172A] shadow-sm select-none ${
-        isFullscreen ? 'h-full flex items-center justify-center rounded-none border-0' : ''
-      } ${chaos.bannerText && chaos.bannerExpiresAt > Date.now() ? 'animate-chaos-shake' : ''}`}
+      ref={containerRef}
+      className={`relative w-full h-full overflow-hidden bg-[#0B1324] select-none ${
+        chaos.bannerText && chaos.bannerExpiresAt > Date.now() ? 'animate-chaos-shake' : ''
+      }`}
       style={{ touchAction: 'none' }}
     >
       <canvas
         ref={canvasRef}
-        width={building.gridWidth * TILE}
-        height={building.gridHeight * TILE}
         onClick={handleCanvasPointer}
+        onWheel={handleWheel}
         style={{ touchAction: 'none' }}
-        className={`${
-          isFullscreen ? 'max-h-full max-w-full w-auto h-auto' : 'w-full h-auto'
-        } block cursor-crosshair pixelated`}
+        className="w-full h-full block cursor-crosshair"
       />
     </div>
   );

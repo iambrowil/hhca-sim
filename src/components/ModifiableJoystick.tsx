@@ -209,9 +209,9 @@ export const ModifiableJoystick: React.FC<ModifiableJoystickProps> = ({
 
   const positionStyle: React.CSSProperties =
     prefs.anchor === 'bottom-left'
-      ? { left: '16px', bottom: '16px' }
+      ? { left: '18px', bottom: '92px' }
       : prefs.anchor === 'bottom-right'
-        ? { right: '16px', bottom: '16px' }
+        ? { right: '76px', bottom: '92px' }
         : {
             left: `${prefs.customX}%`,
             top: `${prefs.customY}%`,
@@ -299,7 +299,7 @@ export const ModifiableJoystick: React.FC<ModifiableJoystickProps> = ({
       {showCustomizer && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute right-3 top-3 w-72 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 p-4 text-xs shadow-xl backdrop-blur"
+          className="pointer-events-auto absolute right-16 top-14 z-40 w-72 max-h-[80dvh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 p-4 text-xs shadow-2xl backdrop-blur"
         >
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2 mb-3">
             <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
