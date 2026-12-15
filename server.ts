@@ -23,6 +23,9 @@ import type {
   DayPhase,
   EmergencyState,
   FloorId,
+  FreedomNoteColor,
+  FreedomPost,
+  FreedomReactionKey,
   GradeLevel,
   HouseName,
   LivePlayer,
@@ -81,6 +84,8 @@ interface PersistedCampusState {
   reviewSessions: ReviewSession[];
   attendance: AttendanceRecord[];
   chatHistory: ChatMessage[];
+  privateMessages: ChatMessage[];
+  freedomWall: FreedomPost[];
   pushSubscriptions: Array<{ userId: string; subscription: webpush.PushSubscription }>;
 }
 
@@ -433,8 +438,37 @@ function createInitialState(): PersistedCampusState {
         senderId: 'adm_principal',
         senderName: 'Principal Admin',
         senderGrade: 'Staff',
-        text: 'Welcome to HHCA Virtual Campus! Walk to stairs or the elevator to explore G, M, 2F, 3F, and the Roofdeck Court.',
+        text: 'Welcome to HHCA Virtual Campus! Explore the campus, chat with classmates, and share a note on the Freedom Wall.',
         createdAt: Date.now() - 600_000,
+      },
+    ],
+    privateMessages: [],
+    freedomWall: [
+      {
+        id: 'fw_welcome_1',
+        authorId: 'stu_maya',
+        displayAuthor: 'Maya Santos',
+        gradeLevel: 'Grade 12',
+        anonymous: false,
+        noteColor: 'amber',
+        category: 'Shoutout',
+        text: 'Good luck to everyone heading into quizzes this week! Meet up at the 2F Library if you want company.',
+        reactions: { heart: ['stu_leo'], clap: ['stu_ethan'], spark: [], laugh: [] },
+        replies: [],
+        createdAt: Date.now() - 1_800_000,
+      },
+      {
+        id: 'fw_welcome_2',
+        authorId: 'stu_leo',
+        displayAuthor: 'Anonymous Student',
+        gradeLevel: 'Grade 6',
+        anonymous: true,
+        noteColor: 'sky',
+        category: 'Thought',
+        text: 'Appreciating how cozy the Roofdeck Court feels in the late afternoon.',
+        reactions: { heart: ['stu_maya'], clap: [], spark: ['stu_mia'], laugh: [] },
+        replies: [],
+        createdAt: Date.now() - 900_000,
       },
     ],
     pushSubscriptions: [],
@@ -451,6 +485,8 @@ function loadState(): PersistedCampusState {
         ...raw,
         building: raw.building || base.building,
         users: { ...base.users, ...(raw.users || {}) },
+        privateMessages: Array.isArray(raw.privateMessages) ? raw.privateMessages : [],
+        freedomWall: Array.isArray(raw.freedomWall) ? raw.freedomWall : base.freedomWall,
       };
     }
   } catch (err) {
@@ -1619,6 +1655,191 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Private Direct Messaging (strictly participant-scoped)
+  app.get('/api/dm/threads', requireAuth, (req: AuthedRequest, res) => {
+    const me = req.user!.id;
+    const peers = Object.values(state.users)
+      .filter((u) => u.approved && u.id !== me)
+      .map((u) => {
+        const live = livePlayers.get(u.id);
+        const thread = state.privateMessages.filter(
+          (m) => (m.senderId === me && m.recipientId === u.id) || (m.senderId === u.id && m.recipientId === me),
+        );
+        const lastMessage = thread[thread.length - 1] || null;
+        const unreadCount = thread.filter(
+          (m) => m.senderId === u.id && m.recipientId === me && !(m.readBy || []).includes(me),
+        ).length;
+        return {
+          ...sanitizeUser(u, false),
+          online: Boolean(live),
+          floor: live?.floor || null,
+          lastMessage,
+          unreadCount,
+        };
+      })
+      .sort((a, b) => {
+        const ta = a.lastMessage?.createdAt || 0;
+        const tb = b.lastMessage?.createdAt || 0;
+        if (tb !== ta) return tb - ta;
+        return Number(b.online) - Number(a.online);
+      });
+    res.json({ peers });
+  });
+
+  app.get('/api/dm/:peerId', requireAuth, (req: AuthedRequest, res) => {
+    const me = req.user!.id;
+    const peerId = cleanText(req.params.peerId, 64);
+    if (!state.users[peerId]) {
+      res.status(404).json({ error: 'Student not found.' });
+      return;
+    }
+    let dirty = false;
+    const messages = state.privateMessages.filter(
+      (m) => (m.senderId === me && m.recipientId === peerId) || (m.senderId === peerId && m.recipientId === me),
+    );
+    for (const m of messages) {
+      if (m.recipientId === me) {
+        if (!m.readBy) m.readBy = [];
+        if (!m.readBy.includes(me)) {
+          m.readBy.push(me);
+          dirty = true;
+        }
+      }
+    }
+    if (dirty) scheduleSave();
+    res.json({ messages });
+  });
+
+  app.post('/api/dm/:peerId', requireAuth, (req: AuthedRequest, res) => {
+    const me = req.user!;
+    const peerId = cleanText(req.params.peerId, 64);
+    if (!state.users[peerId] || peerId === me.id) {
+      res.status(400).json({ error: 'Invalid chat recipient.' });
+      return;
+    }
+    const text = cleanText(req.body?.text, 400);
+    if (!text) {
+      res.status(400).json({ error: 'Message text required.' });
+      return;
+    }
+    const chatMsg: ChatMessage = {
+      id: `dm_${crypto.randomBytes(5).toString('hex')}`,
+      channel: 'dm',
+      recipientId: peerId,
+      senderId: me.id,
+      senderName: me.displayName,
+      senderGrade: me.gradeLevel,
+      text,
+      readBy: [me.id],
+      createdAt: Date.now(),
+    };
+    state.privateMessages.push(chatMsg);
+    if (state.privateMessages.length > 1500) state.privateMessages = state.privateMessages.slice(-1500);
+    scheduleSave();
+    broadcastWs('chat:message', chatMsg, (uid) => uid === me.id || uid === peerId);
+    res.status(201).json({ message: chatMsg });
+  });
+
+  // Freedom Wall (Named or Anonymous Student Expression Board)
+  app.get('/api/freedom-wall', requireAuth, (_req, res) => {
+    res.json({ posts: state.freedomWall });
+  });
+
+  app.post('/api/freedom-wall', requireAuth, (req: AuthedRequest, res) => {
+    const text = cleanText(req.body?.text, 450);
+    if (!text) {
+      res.status(400).json({ error: 'Please write a message before posting.' });
+      return;
+    }
+    const anonymous = Boolean(req.body?.anonymous);
+    const noteColor = (['amber', 'sky', 'rose', 'emerald', 'slate'].includes(req.body?.noteColor)
+      ? req.body.noteColor
+      : 'amber') as FreedomNoteColor;
+    const category = (['Shoutout', 'Thought', 'Confession', 'Campus Note'].includes(req.body?.category)
+      ? req.body.category
+      : 'Thought') as FreedomPost['category'];
+
+    const post: FreedomPost = {
+      id: `fw_${crypto.randomBytes(4).toString('hex')}`,
+      authorId: req.user!.id,
+      displayAuthor: anonymous ? 'Anonymous Student' : req.user!.displayName,
+      gradeLevel: req.user!.gradeLevel,
+      anonymous,
+      noteColor,
+      category,
+      text,
+      reactions: { heart: [], clap: [], spark: [], laugh: [] },
+      replies: [],
+      createdAt: Date.now(),
+    };
+    state.freedomWall.unshift(post);
+    if (state.freedomWall.length > 200) state.freedomWall = state.freedomWall.slice(0, 200);
+    scheduleSave();
+    broadcastWs('freedom:created', post);
+    res.status(201).json({ post });
+  });
+
+  app.post('/api/freedom-wall/:id/react', requireAuth, (req: AuthedRequest, res) => {
+    const post = state.freedomWall.find((p) => p.id === req.params.id);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const key = (['heart', 'clap', 'spark', 'laugh'].includes(req.body?.reaction)
+      ? req.body.reaction
+      : 'heart') as FreedomReactionKey;
+    if (!post.reactions[key]) post.reactions[key] = [];
+    const idx = post.reactions[key].indexOf(req.user!.id);
+    if (idx === -1) post.reactions[key].push(req.user!.id);
+    else post.reactions[key].splice(idx, 1);
+    scheduleSave();
+    broadcastWs('freedom:updated', post);
+    res.json({ post });
+  });
+
+  app.post('/api/freedom-wall/:id/reply', requireAuth, (req: AuthedRequest, res) => {
+    const post = state.freedomWall.find((p) => p.id === req.params.id);
+    if (!post) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const text = cleanText(req.body?.text, 240);
+    if (!text) {
+      res.status(400).json({ error: 'Reply cannot be empty.' });
+      return;
+    }
+    const anonymous = Boolean(req.body?.anonymous);
+    post.replies.push({
+      id: `fwr_${crypto.randomBytes(3).toString('hex')}`,
+      authorId: req.user!.id,
+      displayAuthor: anonymous ? 'Anonymous Student' : req.user!.displayName,
+      anonymous,
+      text,
+      createdAt: Date.now(),
+    });
+    if (post.replies.length > 50) post.replies = post.replies.slice(-50);
+    scheduleSave();
+    broadcastWs('freedom:updated', post);
+    res.json({ post });
+  });
+
+  app.delete('/api/freedom-wall/:id', requireAuth, (req: AuthedRequest, res) => {
+    const idx = state.freedomWall.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Post not found.' });
+      return;
+    }
+    const post = state.freedomWall[idx];
+    if (req.user!.role !== 'admin' && post.authorId !== req.user!.id) {
+      res.status(403).json({ error: 'Only the author or Admin can delete this post.' });
+      return;
+    }
+    state.freedomWall.splice(idx, 1);
+    scheduleSave();
+    broadcastWs('freedom:deleted', { id: post.id });
+    res.json({ ok: true });
+  });
+
   // HTTP + WebSocket Server
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -1656,7 +1877,10 @@ async function startServer() {
     };
     livePlayers.set(user.id, player);
 
-    // Send full initial state on connect
+    // Send full initial state on connect (DMs strictly scoped to this user)
+    const userDms = state.privateMessages
+      .filter((m) => m.senderId === user.id || m.recipientId === user.id)
+      .slice(-120);
     ws.send(
       JSON.stringify({
         event: 'init',
@@ -1666,7 +1890,8 @@ async function startServer() {
           chaos: chaosState,
           emergency: emergencyState,
           building: state.building,
-          chatHistory: state.chatHistory.slice(-40),
+          chatHistory: [...state.chatHistory.slice(-60), ...userDms],
+          freedomWall: state.freedomWall.slice(0, 80),
           timeWeather: computeTimeAndWeather(),
         },
       }),
@@ -1741,10 +1966,14 @@ async function startServer() {
               senderName: user.displayName,
               senderGrade: user.gradeLevel,
               text,
+              readBy: [user.id],
               createdAt: Date.now(),
             };
 
             if (channel === 'dm' && chatMsg.recipientId) {
+              state.privateMessages.push(chatMsg);
+              if (state.privateMessages.length > 1500) state.privateMessages = state.privateMessages.slice(-1500);
+              scheduleSave();
               broadcastWs('chat:message', chatMsg, (uid) => uid === user.id || uid === chatMsg.recipientId);
             } else if (channel === 'proximity') {
               broadcastWs('chat:message', chatMsg, (uid) => {

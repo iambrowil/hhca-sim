@@ -296,6 +296,33 @@ export interface ChatMessage {
   senderName: string;
   senderGrade: GradeLevel;
   text: string;
+  readBy?: string[];
+  createdAt: number;
+}
+
+export type FreedomNoteColor = 'amber' | 'sky' | 'rose' | 'emerald' | 'slate';
+export type FreedomReactionKey = 'heart' | 'clap' | 'spark' | 'laugh';
+
+export interface FreedomReply {
+  id: string;
+  authorId: string;
+  displayAuthor: string;
+  anonymous: boolean;
+  text: string;
+  createdAt: number;
+}
+
+export interface FreedomPost {
+  id: string;
+  authorId: string;
+  displayAuthor: string;
+  gradeLevel: GradeLevel;
+  anonymous: boolean;
+  noteColor: FreedomNoteColor;
+  category: 'Shoutout' | 'Thought' | 'Confession' | 'Campus Note';
+  text: string;
+  reactions: Record<FreedomReactionKey, string[]>;
+  replies: FreedomReply[];
   createdAt: number;
 }
 

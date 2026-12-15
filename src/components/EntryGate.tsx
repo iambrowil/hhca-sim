@@ -1,7 +1,6 @@
-import React, { useEffect, useState } from 'react';
-import { Fingerprint, KeyRound, ShieldCheck, UserPlus } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, KeyRound, Shield, ShieldCheck, UserPlus } from 'lucide-react';
 import { signInWithGoogleFirebase } from '../lib/firebase';
-import { authenticatePasskeyBiometric, isWebAuthnSupported } from '../lib/hardwareApis';
 import { K12_GRADES, type BuildingConfig, type GradeLevel, type UserAccount } from '../types/campus';
 
 interface DemoStudentChip {
@@ -16,6 +15,9 @@ interface EntryGateProps {
   building: BuildingConfig;
   adminClaimed: boolean;
   demoStudents: DemoStudentChip[];
+  isAdminRoute: boolean;
+  onOpenAdminRoute: () => void;
+  onExitAdminRoute: () => void;
   onAuthenticated: (token: string, user: UserAccount) => void;
 }
 
@@ -23,9 +25,12 @@ export const EntryGate: React.FC<EntryGateProps> = ({
   building,
   adminClaimed,
   demoStudents,
+  isAdminRoute,
+  onOpenAdminRoute,
+  onExitAdminRoute,
   onAuthenticated,
 }) => {
-  const [tab, setTab] = useState<'onetap' | 'request' | 'admin'>('onetap');
+  const [tab, setTab] = useState<'onetap' | 'request'>('onetap');
   const [username, setUsername] = useState('');
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -38,21 +43,36 @@ export const EntryGate: React.FC<EntryGateProps> = ({
   const [reqEmail, setReqEmail] = useState('');
   const [reqGrade, setReqGrade] = useState<GradeLevel>('Grade 7');
 
-  // Admin claim/passcode state
+  // Admin claim/passcode state (only rendered on /admin)
   const [adminPasscode, setAdminPasscode] = useState('');
+  const adminTapCountRef = useRef(0);
+  const adminTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleHiddenAdminTap = () => {
+    adminTapCountRef.current += 1;
+    if (adminTapTimerRef.current) clearTimeout(adminTapTimerRef.current);
+    if (adminTapCountRef.current >= 3) {
+      adminTapCountRef.current = 0;
+      onOpenAdminRoute();
+      return;
+    }
+    adminTapTimerRef.current = setTimeout(() => {
+      adminTapCountRef.current = 0;
+    }, 1500);
+  };
 
   // Auto-read ?code= and ?user= magic invite link on load
   useEffect(() => {
+    if (isAdminRoute) return;
     const params = new URLSearchParams(window.location.search);
     const urlCode = params.get('code');
     const urlUser = params.get('user');
     if (urlCode) {
       setCode(urlCode);
       if (urlUser) setUsername(urlUser);
-      // Automatically attempt 1-tap entry if link includes code
       void submitOneTap(urlCode, urlUser || '');
     }
-  }, []);
+  }, [isAdminRoute]);
 
   const submitOneTap = async (overrideCode?: string, overrideUser?: string) => {
     setError(null);
@@ -76,36 +96,6 @@ export const EntryGate: React.FC<EntryGateProps> = ({
     }
   };
 
-  const handlePasskeyLogin = async () => {
-    if (!isWebAuthnSupported()) {
-      setError('Biometric passkeys are not supported in this browser.');
-      return;
-    }
-    setError(null);
-    setBusy(true);
-    try {
-      const chRes = await fetch('/api/auth/webauthn/challenge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: username || 'global' }),
-      });
-      const { challenge } = await chRes.json();
-      const assertion = await authenticatePasskeyBiometric(challenge);
-      const loginRes = await fetch('/api/auth/webauthn/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...assertion, username: username || 'global' }),
-      });
-      const data = await loginRes.json();
-      if (!loginRes.ok) throw new Error(data.error || 'Passkey sign-in failed.');
-      onAuthenticated(data.token, data.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Passkey authentication cancelled.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleRequestAccess = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -124,7 +114,7 @@ export const EntryGate: React.FC<EntryGateProps> = ({
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || 'Registration request failed.');
-      setNotice('Request submitted! Once the Admin approves you, your one-tap code will be sent to your email.');
+      setNotice('Request submitted! Once approved, your one-tap code will be sent to your email.');
       setReqName('');
       setReqUsername('');
       setReqEmail('');
@@ -176,12 +166,88 @@ export const EntryGate: React.FC<EntryGateProps> = ({
     }
   };
 
+  // Hidden /admin login view
+  if (isAdminRoute) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center py-10 px-4">
+        <div className="mx-auto w-full max-w-md rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-5">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <img
+                src="/src/assets/images/hhca_crest_emblem_1797352073424.jpg"
+                alt="HHCA Crest"
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 rounded-lg border border-slate-200 dark:border-slate-700 object-cover"
+              />
+              <div>
+                <h1 className="text-lg font-bold text-[#0F2547] dark:text-white">Admin Portal</h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400">Campus Place & Access Control</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onExitAdminRoute}
+              className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Campus Home
+            </button>
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-red-200 bg-red-50 dark:border-red-900/50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs font-medium text-red-700 dark:text-red-300">
+              {error}
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={busy}
+            onClick={handleAdminGoogle}
+            className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F2547] py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            <ShieldCheck className="h-4 w-4 text-amber-400" />
+            Sign In with Google
+          </button>
+
+          <div className="relative flex items-center py-1">
+            <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+            <span className="mx-3 text-[11px] text-slate-400">or Admin Passcode</span>
+            <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
+          </div>
+
+          <form onSubmit={handleAdminPasscode} className="space-y-3">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              {adminClaimed ? 'Enter Admin Passcode' : 'First-Run Setup: Set Admin Passcode'}
+            </label>
+            <input
+              type="password"
+              required
+              minLength={4}
+              value={adminPasscode}
+              onChange={(e) => setAdminPasscode(e.target.value)}
+              placeholder={adminClaimed ? 'Enter passcode' : 'Choose new passcode (min 4 chars)'}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 py-2.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+            >
+              {adminClaimed ? 'Sign In to Admin Studio' : 'Set Passcode & Enter'}
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col justify-center py-10 px-4">
       <div className="mx-auto w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
-        {/* Left: Visual Campus Hero */}
+        {/* Left: Clean About the App Landing Overview */}
         <div className="lg:col-span-7 flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-sm">
-          <div className="p-6 sm:p-8">
+          <div className="p-6 sm:p-8 flex flex-col h-full justify-between space-y-6">
             <div className="flex items-center gap-4">
               <img
                 src="/src/assets/images/hhca_crest_emblem_1797352073424.jpg"
@@ -194,46 +260,37 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                   {building.schoolName}
                 </h1>
                 <p className="text-sm text-slate-500 dark:text-slate-400">
-                  {building.motto} · Ground, Mezzanine, 2nd, 3rd & Roofdeck Court
+                  Interactive K–12 campus space for students to walk, talk, and connect.
                 </p>
               </div>
             </div>
 
-            <div className="mt-6 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 aspect-video bg-slate-100 dark:bg-slate-800">
+            <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 aspect-video bg-slate-100 dark:bg-slate-800">
               <img
                 src="/src/assets/images/hhca_campus_hero_1797352073376.jpg"
-                alt="HHCA 4-Storey Pixel Building and Roofdeck Basketball Court"
+                alt="HHCA Virtual Campus preview"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
               />
             </div>
 
-            <div className="mt-6 grid grid-cols-2 sm:grid-cols-4 gap-4 border-t border-slate-100 dark:border-slate-800 pt-5 text-xs">
-              <div>
-                <p className="font-semibold text-slate-900 dark:text-white">5 Interactive Levels</p>
-                <p className="text-slate-500 dark:text-slate-400 mt-0.5">2D Pixel + 3D Floor Plans</p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-900 dark:text-white">Kinder – Grade 12</p>
-                <p className="text-slate-500 dark:text-slate-400 mt-0.5">One-Tap Invite Codes</p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-900 dark:text-white">WebAuthn & WebRTC</p>
-                <p className="text-slate-500 dark:text-slate-400 mt-0.5">Passkeys & Spatial Voice</p>
-              </div>
-              <div>
-                <p className="font-semibold text-slate-900 dark:text-white">Offline Schedules</p>
-                <p className="text-slate-500 dark:text-slate-400 mt-0.5">PWA & Evacuation Maps</p>
-              </div>
+            <div className="border-t border-slate-100 dark:border-slate-800 pt-5 space-y-2.5">
+              <h2 className="text-base font-bold text-[#0F2547] dark:text-white">About the App</h2>
+              <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
+                HHCA Virtual Campus brings our school building online in a cozy pixel-art world. Sign in with your
+                one-tap invite code to walk the hallways, teleport into classrooms across every floor, send private
+                direct messages or join community chat, and share thoughts freely on the student Freedom Wall.
+              </p>
             </div>
           </div>
         </div>
 
-        {/* Right: One-Tap Login / Registration / Admin Gate */}
+        {/* Right: Clean Student One-Tap Entry & K-12 Access Request (no public Admin tab) */}
         <div className="lg:col-span-5 flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm">
           <div>
             <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1">
               <button
+                type="button"
                 onClick={() => { setTab('onetap'); setError(null); setNotice(null); }}
                 className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                   tab === 'onetap' ? 'bg-white dark:bg-slate-900 text-[#0F2547] dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
@@ -242,20 +299,13 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                 One-Tap Code
               </button>
               <button
+                type="button"
                 onClick={() => { setTab('request'); setError(null); setNotice(null); }}
                 className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                   tab === 'request' ? 'bg-white dark:bg-slate-900 text-[#0F2547] dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
                 }`}
               >
                 Register K–12
-              </button>
-              <button
-                onClick={() => { setTab('admin'); setError(null); setNotice(null); }}
-                className={`flex-1 rounded-md py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  tab === 'admin' ? 'bg-white dark:bg-slate-900 text-[#0F2547] dark:text-white shadow-sm' : 'text-slate-600 dark:text-slate-300'
-                }`}
-              >
-                Admin / Staff
               </button>
             </div>
 
@@ -275,14 +325,14 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                 <div>
                   <h2 className="text-lg font-bold text-slate-900 dark:text-white">Student One-Tap Entry</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Enter the username and invite code sent to your email, or tap a pre-approved K–12 student below.
+                    Enter your username and invite code, or tap a student card below to enter right away.
                   </p>
                 </div>
 
                 <div className="space-y-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                      Username (optional with unique code)
+                      Username (optional with code)
                     </label>
                     <input
                       type="text"
@@ -305,6 +355,7 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                     />
                   </div>
                   <button
+                    type="button"
                     disabled={busy || !code.trim()}
                     onClick={() => submitOneTap()}
                     className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F2547] py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
@@ -312,21 +363,9 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                     <KeyRound className="h-4 w-4" />
                     Enter Campus
                   </button>
-
-                  {isWebAuthnSupported() && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handlePasskeyLogin}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                    >
-                      <Fingerprint className="h-4 w-4 text-amber-600" />
-                      Sign In with Biometric Passkey
-                    </button>
-                  )}
                 </div>
 
-                {/* Instant One-Tap K-12 Roster Preview */}
+                {/* Quick One-Tap K-12 Student Cards */}
                 <div className="border-t border-slate-200 dark:border-slate-800 pt-4">
                   <p className="text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
                     Quick One-Tap Student Cards
@@ -334,13 +373,14 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     {demoStudents.map((stu) => (
                       <button
+                        type="button"
                         key={stu.username}
                         disabled={busy}
                         onClick={() => submitOneTap(stu.code, stu.username)}
                         className="rounded-lg border border-slate-200 dark:border-slate-700 p-2.5 text-left hover:border-amber-500 hover:bg-amber-50/50 dark:hover:bg-slate-800 transition-colors"
                       >
                         <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{stu.displayName}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
                           {stu.gradeLevel} · <span className="font-mono">{stu.code}</span>
                         </p>
                       </button>
@@ -355,7 +395,7 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                 <div>
                   <h2 className="text-lg font-bold text-slate-900 dark:text-white">K–12 Student Registration</h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Submit your school email. When approved by Admin, your 1-tap code is dispatched to you.
+                    Submit your school email. Once approved, your 1-tap invite code will be sent to you.
                   </p>
                 </div>
                 <input
@@ -395,66 +435,29 @@ export const EntryGate: React.FC<EntryGateProps> = ({
                   className="flex w-full items-center justify-center gap-2 rounded-lg bg-amber-600 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
                 >
                   <UserPlus className="h-4 w-4" />
-                  Request Admin Approval
+                  Request Access Code
                 </button>
               </form>
-            )}
-
-            {tab === 'admin' && (
-              <div className="mt-6 space-y-4">
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900 dark:text-white">Admin & Faculty Portal</h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Sign in with verified Google account or claim your server-hashed Admin passcode.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleAdminGoogle}
-                  className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#0F2547] py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <ShieldCheck className="h-4 w-4 text-amber-400" />
-                  Sign In with Google (Admin / Roster)
-                </button>
-
-                <div className="relative flex items-center py-1">
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                  <span className="mx-3 text-[11px] text-slate-400">or Admin Passcode</span>
-                  <div className="flex-grow border-t border-slate-200 dark:border-slate-800" />
-                </div>
-
-                <form onSubmit={handleAdminPasscode} className="space-y-3">
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    {adminClaimed ? 'Enter Admin Passcode' : 'First-Run Setup: Claim Admin Passcode'}
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    minLength={4}
-                    value={adminPasscode}
-                    onChange={(e) => setAdminPasscode(e.target.value)}
-                    placeholder={adminClaimed ? 'Enter claimed passcode' : 'Choose new Admin passcode (min 4 chars)'}
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-                  />
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  >
-                    {adminClaimed ? 'Verify Admin Passcode' : 'Claim & Enter Admin Studio'}
-                  </button>
-                </form>
-              </div>
             )}
           </div>
 
           <p className="mt-6 text-[11px] text-slate-400 text-center">
-            HHCA K–12 Unified Campus · Kinder to Grade 12
+            HHCA K–12 Virtual Campus
           </p>
         </div>
       </div>
+
+      {/* Discreet lower-right low-opacity Admin Console trigger (3 clicks opens /admin portal) */}
+      <button
+        type="button"
+        onClick={handleHiddenAdminTap}
+        aria-label="Admin console"
+        title="Admin console"
+        className="fixed bottom-3 right-3 z-40 flex items-center gap-1 rounded-lg border border-slate-300/60 dark:border-slate-700/60 bg-white/70 dark:bg-slate-900/70 px-2.5 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 opacity-20 hover:opacity-55 transition-opacity select-none"
+      >
+        <Shield className="h-3.5 w-3.5" />
+        <span>Console</span>
+      </button>
     </div>
   );
 };

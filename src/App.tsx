@@ -5,21 +5,17 @@
 
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  BookOpen,
-  Building2,
   Compass,
   DoorOpen,
   Eye,
-  Gamepad2,
   MapPin,
   Maximize2,
-  Mic,
-  MicOff,
+  MessageCircle,
+  MessageSquareHeart,
   Minimize2,
   Moon,
   Navigation,
@@ -27,28 +23,23 @@ import {
   Shield,
   SlidersHorizontal,
   Sun,
-  Users,
   ZoomIn,
 } from 'lucide-react';
-import { AcademicsWellnessHub } from './components/AcademicsWellnessHub';
 import { AdminStudio } from './components/AdminStudio';
-import { CommunityHub } from './components/CommunityHub';
+import { ChatHub } from './components/ChatHub';
 import { EntryGate } from './components/EntryGate';
-import { MiniGameModal } from './components/MiniGameModal';
+import { FreedomWall } from './components/FreedomWall';
 import { ModifiableJoystick } from './components/ModifiableJoystick';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAControls';
 import { getOutsideDoorSpot, PixelCampusCanvas, type JoystickVector } from './components/PixelCampusCanvas';
-import { ThreeBuildingExplorer } from './components/ThreeBuildingExplorer';
 import { DEFAULT_BUILDING_CONFIG, getScheduleForGrade } from './data/campusCatalog';
-import { useProximityVoice } from './hooks/useProximityVoice';
 import { testFirestoreConnection } from './lib/firebase';
 import {
   loadOfflineCampusCache,
   playPixelSfx,
   saveOfflineCampusCache,
-  showLocalCampusNotification,
 } from './lib/hardwareApis';
-import { computeCampusRoute, computeEvacuationRoute, type WaypointStep } from './lib/pathfinding';
+import { computeCampusRoute, type WaypointStep } from './lib/pathfinding';
 import {
   FLOOR_LABELS,
   FLOOR_ORDER,
@@ -59,8 +50,8 @@ import {
   type DayPhase,
   type EmergencyState,
   type FloorId,
+  type FreedomPost,
   type LivePlayer,
-  type TradeSession,
   type UserAccount,
   type WeatherType,
 } from './types/campus';
@@ -94,10 +85,13 @@ class AppErrorBoundary extends Component<{ children: React.ReactNode }, { hasErr
   }
 }
 
-type MainSection = 'campus' | '3d' | 'community' | 'academics' | 'admin';
+type MainSection = 'campus' | 'chat' | 'freedom' | 'admin';
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
+  const [isAdminRoute, setIsAdminRoute] = useState(
+    () => window.location.pathname.replace(/\/+$/, '') === '/admin',
+  );
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<UserAccount | null>(null);
   const [section, setSection] = useState<MainSection>('campus');
@@ -105,8 +99,9 @@ export default function App() {
   // Bootstrap config
   const [building, setBuilding] = useState<BuildingConfig>(DEFAULT_BUILDING_CONFIG);
   const [adminClaimed, setAdminClaimed] = useState(false);
-  const [vapidKey, setVapidKey] = useState('');
-  const [demoStudents, setDemoStudents] = useState<Array<{ username: string; displayName: string; gradeLevel: UserAccount['gradeLevel']; house: string; code: string }>>([]);
+  const [demoStudents, setDemoStudents] = useState<
+    Array<{ username: string; displayName: string; gradeLevel: UserAccount['gradeLevel']; house: string; code: string }>
+  >([]);
 
   // Real-time campus state
   const [floor, setFloor] = useState<FloorId>('G');
@@ -124,7 +119,7 @@ export default function App() {
     weatherOverride: null,
     phaseOverride: null,
   });
-  const [emergency, setEmergency] = useState<EmergencyState>({
+  const [emergency] = useState<EmergencyState>({
     active: false,
     type: 'normal',
     message: 'All campus zones normal.',
@@ -136,15 +131,13 @@ export default function App() {
     weather: 'sunny',
   });
 
-  // Navigation, Chat, Voice & Mini-games
+  // Navigation, Chat & Freedom Wall
   const [targetRoomId, setTargetRoomId] = useState<string>('');
   const [chatChannel, setChatChannel] = useState<'global' | 'proximity' | 'dm'>('global');
   const [dmTarget, setDmTarget] = useState<{ id: string; name: string } | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
-  const [voiceEnabled, setVoiceEnabled] = useState(false);
-  const [activeMiniGame, setActiveMiniGame] = useState<'basketball' | 'trivia' | 'canteen' | null>(null);
-  const [activeTrade, setActiveTrade] = useState<TradeSession | null>(null);
+  const [freedomPosts, setFreedomPosts] = useState<FreedomPost[]>([]);
   const [dpadDir, setDpadDir] = useState<{ dx: number; dy: number } | null>(null);
   const [joystickVec, setJoystickVec] = useState<JoystickVector | null>(null);
   const [showJoystickCustomizer, setShowJoystickCustomizer] = useState(false);
@@ -158,9 +151,16 @@ export default function App() {
     setDockFloor(floor);
   }, [floor]);
 
+  useEffect(() => {
+    const onPopState = () => {
+      setIsAdminRoute(window.location.pathname.replace(/\/+$/, '') === '/admin');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const wsRef = useRef<WebSocket | null>(null);
   const campusStageRef = useRef<HTMLDivElement | null>(null);
-  const voiceSignalHandlerRef = useRef<((fromId: string, signal: unknown) => void) | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -217,10 +217,8 @@ export default function App() {
       .then((data) => {
         if (data.building) setBuilding(data.building);
         setAdminClaimed(Boolean(data.adminClaimed));
-        setVapidKey(data.vapidPublicKey || '');
         if (data.demoStudents) setDemoStudents(data.demoStudents);
         if (data.timeWeather) setTimeWeather(data.timeWeather);
-        if (data.emergency) setEmergency(data.emergency);
         if (data.chaos) setChaos(data.chaos);
       })
       .catch(() => {
@@ -229,7 +227,7 @@ export default function App() {
       });
   }, []);
 
-  // Cache offline schedule whenever authenticated
+  // Cache offline data when authenticated
   useEffect(() => {
     if (!user) return;
     saveOfflineCampusCache({
@@ -265,17 +263,17 @@ export default function App() {
                 players: LivePlayer[];
                 occupancy: Record<string, number>;
                 chaos: ChaosState;
-                emergency: EmergencyState;
                 building: BuildingConfig;
                 chatHistory: ChatMessage[];
+                freedomWall?: FreedomPost[];
                 timeWeather: { phase: DayPhase; weather: WeatherType; clockLabel?: string };
               };
               setPlayers(d.players);
               setOccupancy(d.occupancy);
               setChaos(d.chaos);
-              setEmergency(d.emergency);
               setBuilding(d.building);
               setChatMessages(d.chatHistory);
+              if (d.freedomWall) setFreedomPosts(d.freedomWall);
               setTimeWeather(d.timeWeather);
               break;
             }
@@ -311,15 +309,6 @@ export default function App() {
               setChaos(msg.data as ChaosState);
               break;
             }
-            case 'emergency:updated': {
-              const em = msg.data as EmergencyState;
-              setEmergency(em);
-              if (em.active) {
-                playPixelSfx('alert');
-                showLocalCampusNotification('HHCA Emergency Alert', em.message);
-              }
-              break;
-            }
             case 'building:updated': {
               setBuilding(msg.data as BuildingConfig);
               break;
@@ -330,35 +319,27 @@ export default function App() {
             }
             case 'chat:message': {
               const cm = msg.data as ChatMessage;
-              setChatMessages((prev) => [...prev.slice(-80), cm]);
+              setChatMessages((prev) => (prev.some((x) => x.id === cm.id) ? prev : [...prev.slice(-120), cm]));
+              break;
+            }
+            case 'freedom:created': {
+              const fp = msg.data as FreedomPost;
+              setFreedomPosts((prev) => (prev.some((x) => x.id === fp.id) ? prev : [fp, ...prev]));
+              break;
+            }
+            case 'freedom:updated': {
+              const fp = msg.data as FreedomPost;
+              setFreedomPosts((prev) => prev.map((x) => (x.id === fp.id ? fp : x)));
+              break;
+            }
+            case 'freedom:deleted': {
+              const { id } = msg.data as { id: string };
+              setFreedomPosts((prev) => prev.filter((x) => x.id !== id));
               break;
             }
             case 'self:updated': {
               setUser(msg.data as UserAccount);
               playPixelSfx('coin');
-              break;
-            }
-            case 'trade:state': {
-              const tr = msg.data as TradeSession;
-              setActiveTrade(tr);
-              if (tr.status === 'completed') {
-                playPixelSfx('success');
-                setCampusToast('Multiplayer trade completed!');
-                setTimeout(() => setActiveTrade(null), 1500);
-              } else if (tr.status === 'cancelled') {
-                setActiveTrade(null);
-              }
-              break;
-            }
-            case 'voice:broadcast': {
-              const bc = msg.data as { authorName: string; caption: string };
-              setCampusToast(`Voice PA from ${bc.authorName}: ${bc.caption}`);
-              setTimeout(() => setCampusToast(null), 4000);
-              break;
-            }
-            case 'webrtc:signal': {
-              const sig = msg.data as { fromId: string; signal: unknown };
-              voiceSignalHandlerRef.current?.(sig.fromId, sig.signal);
               break;
             }
           }
@@ -382,43 +363,20 @@ export default function App() {
     };
   }, [token, user?.id]);
 
-  // WebRTC Proximity Voice
-  const sendVoiceSignal = useCallback(
-    (targetId: string, signal: unknown) => {
-      sendWs('webrtc:signal', { targetId, signal });
-    },
-    [sendWs],
-  );
-
-  const { activePeers, micError, handleSignal } = useProximityVoice({
-    selfId: user?.id || null,
-    players,
-    enabled: voiceEnabled,
-    sendSignal: sendVoiceSignal,
-  });
-
-  useEffect(() => {
-    voiceSignalHandlerRef.current = handleSignal as (fromId: string, signal: unknown) => void;
-  }, [handleSignal]);
-
   const selfLive = useMemo(() => players.find((p) => p.id === user?.id), [players, user?.id]);
   const selfRoom = useMemo(
     () => building.rooms.find((r) => r.id === selfLive?.roomId) || null,
     [building.rooms, selfLive?.roomId],
   );
 
-  // Compute A* Route or Emergency Evacuation Route
   const routeSteps: WaypointStep[] = useMemo(() => {
     const pos = selfLive ? { x: selfLive.x, y: selfLive.y } : { x: 6, y: 14 };
-    if (emergency.active) {
-      return computeEvacuationRoute(building, floor, pos);
-    }
     if (targetRoomId) {
       const target = building.rooms.find((r) => r.id === targetRoomId);
       if (target) return computeCampusRoute(building, floor, pos, target);
     }
     return [];
-  }, [building, floor, selfLive?.x, selfLive?.y, targetRoomId, emergency.active]);
+  }, [building, floor, selfLive?.x, selfLive?.y, targetRoomId]);
 
   const changeFloor = (nextFloor: FloorId) => {
     setInsideRoom(null);
@@ -448,30 +406,11 @@ export default function App() {
   const handleRoomAction = (roomId: string) => {
     const rm = building.rooms.find((r) => r.id === roomId);
     if (!rm) return;
-    if (rm.minigameId) {
-      setActiveMiniGame(rm.minigameId);
-    } else if (rm.category === 'stairs' || rm.category === 'elevator') {
+    if (rm.category === 'stairs' || rm.category === 'elevator') {
       const idx = FLOOR_ORDER.indexOf(floor);
       const next = FLOOR_ORDER[(idx + 1) % FLOOR_ORDER.length];
       changeFloor(next);
     }
-  };
-
-  const handleMiniGameFinish = async (score: number) => {
-    if (!token) return;
-    const res = await fetch('/api/minigame/reward', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ score }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      setUser(data.user);
-      playPixelSfx('success');
-      setCampusToast(`Earned +${data.coinsEarned} Coins & +${data.xpEarned} XP!`);
-      setTimeout(() => setCampusToast(null), 3500);
-    }
-    setActiveMiniGame(null);
   };
 
   const sendChat = (e: React.FormEvent) => {
@@ -490,12 +429,22 @@ export default function App() {
     playPixelSfx('step');
   };
 
+  const deleteFreedomPostAsAdmin = async (postId: string) => {
+    if (!token) return;
+    const res = await fetch(`/api/freedom-wall/${postId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (res.ok) {
+      setFreedomPosts((prev) => prev.filter((p) => p.id !== postId));
+    }
+  };
+
   const signOut = () => {
     wsRef.current?.close();
     setToken(null);
     setUser(null);
     setPlayers([]);
-    setVoiceEnabled(false);
   };
 
   if (!token || !user) {
@@ -505,9 +454,19 @@ export default function App() {
           building={building}
           adminClaimed={adminClaimed}
           demoStudents={demoStudents}
+          isAdminRoute={isAdminRoute}
+          onOpenAdminRoute={() => {
+            window.history.pushState({}, '', '/admin');
+            setIsAdminRoute(true);
+          }}
+          onExitAdminRoute={() => {
+            window.history.pushState({}, '', '/');
+            setIsAdminRoute(false);
+          }}
           onAuthenticated={(tok, u) => {
             setToken(tok);
             setUser(u);
+            setSection(u.role === 'admin' ? 'admin' : 'campus');
           }}
         />
         <OfflineIndicator />
@@ -517,10 +476,9 @@ export default function App() {
 
   const navItems: Array<{ id: MainSection; label: string }> = [
     { id: 'campus', label: 'Campus' },
-    { id: '3d', label: '3D Building' },
-    { id: 'community', label: 'Community' },
-    { id: 'academics', label: 'Academics' },
-    ...(user.role === 'admin' ? [{ id: 'admin' as const, label: 'Admin' }] : []),
+    { id: 'chat', label: 'Chat' },
+    { id: 'freedom', label: 'Freedom Wall' },
+    ...(user.role === 'admin' ? [{ id: 'admin' as const, label: 'Admin Studio' }] : []),
   ];
 
   const onStairsOrElevator = selfRoom?.category === 'stairs' || selfRoom?.category === 'elevator';
@@ -539,7 +497,7 @@ export default function App() {
               {building.shortName} Campus
             </button>
 
-            {/* Zone 2: Clean Single-Line Text Nav Links (Desktop & Tablet) */}
+            {/* Zone 2: Clean Single-Line Text Nav Links */}
             <nav className="hidden md:flex items-center gap-6 overflow-x-auto text-sm font-medium">
               {navItems.map((item) => (
                 <button
@@ -569,18 +527,10 @@ export default function App() {
         {/* Secondary Workspace Utility Bar */}
         <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60">
           <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-2 text-xs">
-            <div className="flex flex-wrap items-center gap-4 text-slate-600 dark:text-slate-300">
+            <div className="flex flex-wrap items-center gap-3 text-slate-600 dark:text-slate-300">
               <span className="font-semibold text-slate-900 dark:text-white">{user.displayName}</span>
               <span aria-hidden="true">·</span>
               <span>{user.gradeLevel}</span>
-              <span aria-hidden="true">·</span>
-              <span>House {user.house}</span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono font-bold text-amber-600 dark:text-amber-400 tabular-nums">
-                {user.coins} Coins
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono font-semibold tabular-nums">{user.xp} XP</span>
               <span aria-hidden="true">·</span>
               <span className="capitalize">
                 {timeWeather.phase} / {timeWeather.weather}
@@ -601,30 +551,9 @@ export default function App() {
           </div>
         </div>
 
-        {/* Emergency & Admin Chaos Live Banners */}
-        {emergency.active && (
-          <div className="bg-red-600 text-white px-6 py-3">
-            <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 text-xs font-semibold">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>
-                  EMERGENCY ({emergency.type.replace('_', ' ').toUpperCase()}): {emergency.message} · Assembly:{' '}
-                  {emergency.assemblyPoint}
-                </span>
-              </div>
-              <button
-                onClick={() => setSection('campus')}
-                className="rounded bg-white px-2.5 py-1 text-red-700 font-bold"
-              >
-                Follow Exit Route
-              </button>
-            </div>
-          </div>
-        )}
-
         {chaos.bannerText && chaos.bannerExpiresAt > Date.now() && (
           <div className="bg-amber-500 text-slate-950 px-6 py-2 text-center text-xs font-bold">
-            ADMIN EVENT: {chaos.bannerText}
+            CAMPUS NOTICE: {chaos.bannerText}
           </div>
         )}
 
@@ -660,7 +589,7 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* A* Virtual Map Wayfinder + Fullscreen */}
+                  {/* Wayfinder + Camera Toggle + Fullscreen */}
                   <div className="flex items-center gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5">
                       <Navigation className="h-4 w-4 text-blue-600 shrink-0" />
@@ -710,8 +639,8 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Room Teleport Status, Wayfinder or Mini-Game Strip */}
-                {(routeSteps.length > 0 || insideRoom || selfRoom?.minigameId || onStairsOrElevator) && (
+                {/* Room Teleport Status or Wayfinder */}
+                {(routeSteps.length > 0 || insideRoom || onStairsOrElevator) && (
                   <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 sm:px-4 py-2 text-xs">
                     <div className="flex items-center gap-2 text-slate-700 dark:text-slate-200">
                       <MapPin className="h-4 w-4 text-amber-600 shrink-0" />
@@ -736,15 +665,6 @@ export default function App() {
                         >
                           <DoorOpen className="h-3.5 w-3.5" />
                           Exit Room
-                        </button>
-                      )}
-                      {(insideRoom?.minigameId || selfRoom?.minigameId) && (
-                        <button
-                          onClick={() => setActiveMiniGame((insideRoom?.minigameId || selfRoom?.minigameId)!)}
-                          className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
-                        >
-                          <Gamepad2 className="h-3.5 w-3.5" />
-                          Play Mini-Game
                         </button>
                       )}
                       {onStairsOrElevator && (
@@ -830,20 +750,6 @@ export default function App() {
                         >
                           {cameraMode === 'closeup' ? <ZoomIn className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                           <span className="hidden sm:inline">{cameraMode === 'closeup' ? 'Close-Up' : 'Overview'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = !voiceEnabled;
-                            setVoiceEnabled(next);
-                            sendWs('voice:toggle', { enabled: next });
-                          }}
-                          className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
-                            voiceEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-200'
-                          }`}
-                        >
-                          {voiceEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-                          <span className="hidden sm:inline">{voiceEnabled ? 'Mic On' : 'Voice'}</span>
                         </button>
                         <button
                           type="button"
@@ -1037,7 +943,7 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Comic Speech Quick-Bubbles + Touch D-pad + Joystick Customizer */}
+                {/* Quick Comic Speech Bubbles + Touch D-pad + Joystick Customizer */}
                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-semibold text-slate-700 dark:text-slate-200 mr-1">
@@ -1092,71 +998,48 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Right Rail: Proximity Voice, Chat & Real-Time Occupancy */}
+              {/* Right Rail: Live Chat Widget, Online Peers & Room Occupancy */}
               <div className="lg:col-span-4 space-y-4">
-                {/* WebRTC Proximity Voice Control */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-sm font-bold">Spatial Proximity Voice</h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        WebRTC audio connects automatically with nearby peers on {floor}
-                      </p>
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col h-[370px]">
+                  <div className="flex items-center justify-between gap-2 mb-2.5">
+                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 flex-1">
+                      {(['global', 'proximity', 'dm'] as const).map((ch) => (
+                        <button
+                          key={ch}
+                          onClick={() => setChatChannel(ch)}
+                          className={`flex-1 rounded-md py-1 text-xs font-semibold capitalize ${
+                            chatChannel === ch ? 'bg-[#0F2547] text-white' : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          {ch === 'dm' ? (dmTarget ? `DM: ${dmTarget.name.split(' ')[0]}` : 'DM') : ch === 'global' ? 'Community' : 'Nearby'}
+                        </button>
+                      ))}
                     </div>
                     <button
-                      onClick={() => {
-                        const next = !voiceEnabled;
-                        setVoiceEnabled(next);
-                        sendWs('voice:toggle', { enabled: next });
-                      }}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-                        voiceEnabled ? 'bg-emerald-600 text-white' : 'border border-slate-300 dark:border-slate-700'
-                      }`}
+                      type="button"
+                      onClick={() => setSection('chat')}
+                      className="rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0"
                     >
-                      {voiceEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
-                      {voiceEnabled ? 'Mic On' : 'Join Voice'}
+                      Inbox
                     </button>
-                  </div>
-                  {micError && <p className="text-[11px] text-amber-600">{micError}</p>}
-                  {voiceEnabled && (
-                    <p className="text-[11px] text-emerald-600 font-medium">
-                      Connected nearby peers: {activePeers.length}
-                    </p>
-                  )}
-                </div>
-
-                {/* Chat System (Global, Proximity, Private DM) */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col h-[340px]">
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 mb-3">
-                    {(['global', 'proximity', 'dm'] as const).map((ch) => (
-                      <button
-                        key={ch}
-                        onClick={() => setChatChannel(ch)}
-                        className={`flex-1 rounded-md py-1 text-xs font-semibold capitalize ${
-                          chatChannel === ch ? 'bg-[#0F2547] text-white' : 'text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {ch === 'dm' ? (dmTarget ? `DM: ${dmTarget.name.split(' ')[0]}` : 'DM') : ch}
-                      </button>
-                    ))}
                   </div>
 
                   {chatChannel === 'dm' && !dmTarget && (
                     <div className="mb-2 text-xs text-slate-500">
-                      Pick a peer from Community → Directory or click an online peer below to DM.
+                      Open <button type="button" onClick={() => setSection('chat')} className="font-semibold text-[#0F2547] dark:text-amber-400 underline">Chat Inbox</button> to message any classmate privately.
                     </div>
                   )}
 
                   <div className="flex-1 overflow-y-auto space-y-2 pr-1 text-xs">
                     {chatMessages
-                      .filter((m) => m.channel === chatChannel || (chatChannel === 'global' && m.channel === 'global'))
+                      .filter((m) => m.channel === chatChannel)
                       .map((m) => (
                         <div key={m.id} className="rounded-lg bg-slate-50 dark:bg-slate-800/70 px-2.5 py-2">
                           <div className="flex items-center justify-between text-[11px] text-slate-400">
                             <span className="font-bold text-slate-800 dark:text-slate-200">
                               {m.senderName} · {m.senderGrade}
                             </span>
-                            <span className="font-mono">
+                            <span className="font-mono tabular-nums">
                               {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </span>
                           </div>
@@ -1174,7 +1057,7 @@ export default function App() {
                           ? `Say to nearby peers on ${floor}...`
                           : chatChannel === 'dm'
                             ? `Message ${dmTarget?.name || 'student'}...`
-                            : 'Message HHCA Campus...'
+                            : 'Message HHCA Community...'
                       }
                       className="flex-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-1.5 text-xs"
                     />
@@ -1191,7 +1074,7 @@ export default function App() {
                 {/* Live Floor Occupancy Summary */}
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold">Live Occupancy · {floor}</h3>
+                    <h3 className="text-sm font-bold">Live Rooms · {floor}</h3>
                     <span className="font-mono text-xs text-slate-500 tabular-nums">{players.length} Online</span>
                   </div>
                   <div className="space-y-1.5 max-h-44 overflow-y-auto text-xs">
@@ -1199,22 +1082,16 @@ export default function App() {
                       .filter((r) => r.floor === floor)
                       .map((r) => {
                         const occ = occupancy[r.id] || 0;
-                        const pct = Math.min(100, Math.round((occ / r.capacity) * 100));
                         return (
                           <button
                             key={r.id}
-                            onClick={() => setTargetRoomId(r.id)}
-                            className="w-full text-left rounded-md p-1.5 hover:bg-slate-50 dark:hover:bg-slate-800"
+                            onClick={() => teleportToRoom(r)}
+                            className="w-full text-left rounded-md px-2 py-1.5 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center justify-between"
                           >
-                            <div className="flex justify-between">
-                              <span className="font-medium truncate pr-2">{r.name}</span>
-                              <span className="font-mono tabular-nums text-slate-500">
-                                {occ}/{r.capacity}
-                              </span>
-                            </div>
-                            <div className="mt-1 h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
-                              <div className="h-full bg-amber-500" style={{ width: `${pct}%` }} />
-                            </div>
+                            <span className="font-medium truncate pr-2">{r.name}</span>
+                            <span className="font-mono tabular-nums text-slate-500">
+                              {occ}/{r.capacity}
+                            </span>
                           </button>
                         );
                       })}
@@ -1224,60 +1101,24 @@ export default function App() {
             </div>
           )}
 
-          {section === '3d' && (
-            <ThreeBuildingExplorer
-              building={building}
-              occupancy={occupancy}
+          {section === 'chat' && (
+            <ChatHub
+              token={token}
+              user={user}
+              floor={floor}
               players={players}
-              selfId={user.id}
-              emergency={emergency}
-              phase={timeWeather.phase}
-              onWalkToRoom={(room: CampusRoom) => {
-                setTargetRoomId(room.id);
-                setSection('campus');
-              }}
+              chatMessages={chatMessages}
+              initialPeer={dmTarget}
+              onSendCommunity={(ch, text) => sendWs('chat:send', { channel: ch, text })}
             />
           )}
 
-          {section === 'community' && (
-            <CommunityHub
+          {section === 'freedom' && (
+            <FreedomWall
               token={token}
               user={user}
-              onUserUpdate={setUser}
-              onStartDm={(peerId, peerName) => {
-                setDmTarget({ id: peerId, name: peerName });
-                setChatChannel('dm');
-                setSection('campus');
-              }}
-              onStartTrade={(targetId) => sendWs('trade:start', { targetId })}
-              activeTrade={activeTrade}
-              onSendTradeOffer={(tradeId, coins, items, locked) =>
-                sendWs('trade:offer', { tradeId, coins, items, locked })
-              }
-              onCancelTrade={(tradeId) => sendWs('trade:cancel', { tradeId })}
-              onLocateFloor={(f) => {
-                changeFloor(f);
-                setSection('campus');
-              }}
-            />
-          )}
-
-          {section === 'academics' && (
-            <AcademicsWellnessHub
-              token={token}
-              user={user}
-              building={building}
-              vapidPublicKey={vapidKey}
-              onUserUpdate={setUser}
-              onNavigateRoomId={(roomId) => {
-                setTargetRoomId(roomId);
-                setSection('campus');
-              }}
-              onStartDm={(peerId, peerName) => {
-                setDmTarget({ id: peerId, name: peerName });
-                setChatChannel('dm');
-                setSection('campus');
-              }}
+              posts={freedomPosts}
+              onPostsChange={setFreedomPosts}
             />
           )}
 
@@ -1286,9 +1127,10 @@ export default function App() {
               token={token}
               building={building}
               chaos={chaos}
-              emergency={emergency}
+              freedomPosts={freedomPosts}
               onBuildingSaved={setBuilding}
               onChaosAction={(action, extra) => sendWs('admin:abuse', { action, ...extra })}
+              onDeleteFreedomPost={(id) => void deleteFreedomPostAsAdmin(id)}
             />
           )}
         </main>
@@ -1303,16 +1145,15 @@ export default function App() {
               {(
                 [
                   { id: 'campus', label: 'Campus', Icon: Compass },
-                  { id: '3d', label: '3D Map', Icon: Building2 },
-                  { id: 'community', label: 'Social', Icon: Users },
-                  { id: 'academics', label: 'Study', Icon: BookOpen },
+                  { id: 'chat', label: 'Chat', Icon: MessageCircle },
+                  { id: 'freedom', label: 'Freedom Wall', Icon: MessageSquareHeart },
                   ...(user.role === 'admin' ? [{ id: 'admin' as const, label: 'Admin', Icon: Shield }] : []),
                 ] as const
               ).map(({ id, label, Icon }) => (
                 <button
                   key={id}
                   onClick={() => setSection(id)}
-                  className={`flex flex-col items-center justify-center min-w-[56px] py-1 px-2 rounded-lg text-[10px] font-semibold transition-colors ${
+                  className={`flex flex-col items-center justify-center min-w-[64px] py-1 px-2 rounded-lg text-[10px] font-semibold transition-colors ${
                     section === id
                       ? 'text-[#0F2547] dark:text-amber-400 bg-amber-50 dark:bg-slate-800'
                       : 'text-slate-500 dark:text-slate-400'
@@ -1326,12 +1167,6 @@ export default function App() {
           </nav>
         )}
 
-        <MiniGameModal
-          gameId={activeMiniGame}
-          gradeLevel={user.gradeLevel}
-          onClose={() => setActiveMiniGame(null)}
-          onFinish={handleMiniGameFinish}
-        />
         <OfflineIndicator />
       </div>
     </AppErrorBoundary>
