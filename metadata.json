@@ -1,0 +1,6 @@
+{
+  "name": "HHCA Virtual Campus",
+  "description": "K-12 pixel-art multiplayer school simulator, 3D 5-level building explorer, and campus management hub.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

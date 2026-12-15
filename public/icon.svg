@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#0F2547"/>
+  <path d="M256 78L408 138V246C408 339 342 414 256 442C170 414 104 339 104 246V138L256 78Z" fill="#173463" stroke="#F59E0B" stroke-width="14"/>
+  <path d="M168 205C198 190 228 190 256 208C284 190 314 190 344 205V312C314 298 284 298 256 314C228 298 198 298 168 312V205Z" fill="#F8FAFC"/>
+  <path d="M256 128L274 166L256 184L238 166L256 128Z" fill="#F59E0B"/>
+  <text x="256" y="378" text-anchor="middle" fill="#F59E0B" font-family="system-ui, sans-serif" font-weight="800" font-size="48">HHCA</text>
+</svg>
