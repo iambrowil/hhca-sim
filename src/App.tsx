@@ -14,6 +14,7 @@ import {
   Building2,
   Compass,
   DoorOpen,
+  Eye,
   Gamepad2,
   MapPin,
   Maximize2,
@@ -27,6 +28,7 @@ import {
   SlidersHorizontal,
   Sun,
   Users,
+  ZoomIn,
 } from 'lucide-react';
 import { AcademicsWellnessHub } from './components/AcademicsWellnessHub';
 import { AdminStudio } from './components/AdminStudio';
@@ -147,8 +149,14 @@ export default function App() {
   const [joystickVec, setJoystickVec] = useState<JoystickVector | null>(null);
   const [showJoystickCustomizer, setShowJoystickCustomizer] = useState(false);
   const [insideRoom, setInsideRoom] = useState<CampusRoom | null>(null);
+  const [cameraMode, setCameraMode] = useState<'closeup' | 'overview'>('closeup');
+  const [dockFloor, setDockFloor] = useState<FloorId>('G');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [campusToast, setCampusToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDockFloor(floor);
+  }, [floor]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const campusStageRef = useRef<HTMLDivElement | null>(null);
@@ -415,10 +423,26 @@ export default function App() {
   const changeFloor = (nextFloor: FloorId) => {
     setInsideRoom(null);
     setFloor(nextFloor);
+    setDockFloor(nextFloor);
     const stairs = building.rooms.find((r) => r.floor === nextFloor && (r.category === 'stairs' || r.category === 'lobby'));
     const nx = stairs ? stairs.doorX : 25;
     const ny = stairs ? Math.max(1, stairs.doorY - 1.2) : 11;
     sendWs('player:move', { floor: nextFloor, x: nx, y: ny, dir: 'down' });
+  };
+
+  const teleportToRoom = (rm: CampusRoom) => {
+    setFloor(rm.floor);
+    setDockFloor(rm.floor);
+    setInsideRoom(rm);
+    playPixelSfx('step');
+    sendWs('player:move', {
+      floor: rm.floor,
+      x: rm.x + rm.w / 2,
+      y: rm.y + rm.h / 2,
+      dir: 'up',
+    });
+    setCampusToast(`Teleported inside ${rm.name} (${rm.floor})`);
+    setTimeout(() => setCampusToast(null), 2600);
   };
 
   const handleRoomAction = (roomId: string) => {
@@ -663,6 +687,19 @@ export default function App() {
                     </div>
                     <button
                       type="button"
+                      onClick={() => setCameraMode((m) => (m === 'closeup' ? 'overview' : 'closeup'))}
+                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        cameraMode === 'closeup'
+                          ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-500/60 dark:bg-amber-950/50 dark:text-amber-200'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                      }`}
+                      title="Switch between Close-Up RPG Camera and Full Floor Overview"
+                    >
+                      {cameraMode === 'closeup' ? <ZoomIn className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      <span>{cameraMode === 'closeup' ? 'Close-Up' : 'Overview'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void toggleFullscreen()}
                       className="flex items-center gap-1.5 rounded-lg bg-[#0F2547] px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                       title="Toggle Fullscreen (F)"
@@ -734,13 +771,13 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 2D Pixel Art World + Modifiable Joystick + Fullscreen Stage */}
+                {/* 2D Pixel Art World + Modifiable Joystick + Bottom Room Teleport Dock + Fullscreen Stage */}
                 <div
                   ref={campusStageRef}
                   className={
                     isFullscreen
                       ? 'fixed inset-0 z-50 flex flex-col bg-slate-950 text-white'
-                      : 'relative'
+                      : 'relative rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm'
                   }
                 >
                   {isFullscreen && (
@@ -750,7 +787,7 @@ export default function App() {
                           <button
                             key={f}
                             onClick={() => changeFloor(f)}
-                            className={`px-2.5 py-1 rounded font-semibold ${
+                            className={`px-2.5 py-1 rounded-md font-semibold ${
                               floor === f ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-200'
                             }`}
                           >
@@ -764,10 +801,10 @@ export default function App() {
                               setInsideRoom(null);
                               sendWs('player:move', { floor, x: out.x, y: out.y, dir: 'down' });
                             }}
-                            className="ml-1 flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 font-semibold text-white"
+                            className="ml-1 flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 font-semibold text-white"
                           >
                             <DoorOpen className="h-3.5 w-3.5" />
-                            Exit {insideRoom.name.slice(0, 14)}
+                            Walk Hallway
                           </button>
                         )}
                       </div>
@@ -778,11 +815,22 @@ export default function App() {
                             key={phrase}
                             type="button"
                             onClick={() => sendQuickSpeech(phrase)}
-                            className="hidden sm:inline-flex rounded bg-slate-800 hover:bg-slate-700 px-2 py-1 font-medium text-slate-100"
+                            className="hidden sm:inline-flex rounded-md bg-slate-800 hover:bg-slate-700 px-2 py-1 font-medium text-slate-100"
                           >
                             {phrase}
                           </button>
                         ))}
+                        <button
+                          type="button"
+                          onClick={() => setCameraMode((m) => (m === 'closeup' ? 'overview' : 'closeup'))}
+                          className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
+                            cameraMode === 'closeup' ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-200'
+                          }`}
+                          title="Switch Camera Zoom"
+                        >
+                          {cameraMode === 'closeup' ? <ZoomIn className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          <span className="hidden sm:inline">{cameraMode === 'closeup' ? 'Close-Up' : 'Overview'}</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -790,7 +838,7 @@ export default function App() {
                             setVoiceEnabled(next);
                             sendWs('voice:toggle', { enabled: next });
                           }}
-                          className={`flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+                          className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-semibold ${
                             voiceEnabled ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-200'
                           }`}
                         >
@@ -800,7 +848,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => setShowJoystickCustomizer((s) => !s)}
-                          className="flex items-center gap-1 rounded bg-slate-800 px-2.5 py-1 font-semibold text-slate-100"
+                          className="flex items-center gap-1 rounded-md bg-slate-800 px-2.5 py-1 font-semibold text-slate-100"
                         >
                           <SlidersHorizontal className="h-3.5 w-3.5" />
                           <span className="hidden sm:inline">Joystick</span>
@@ -808,7 +856,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => void toggleFullscreen()}
-                          className="flex items-center gap-1 rounded bg-red-600 px-2.5 py-1 font-semibold text-white"
+                          className="flex items-center gap-1 rounded-md bg-red-600 px-2.5 py-1 font-semibold text-white"
                         >
                           <Minimize2 className="h-3.5 w-3.5" />
                           Exit
@@ -852,6 +900,7 @@ export default function App() {
                       dpadDir={dpadDir}
                       joystickInput={joystickVec}
                       isFullscreen={isFullscreen}
+                      cameraMode={cameraMode}
                     />
                     <ModifiableJoystick
                       onChange={setJoystickVec}
@@ -870,6 +919,122 @@ export default function App() {
                       </button>
                     )}
                   </div>
+
+                  {/* rooms.xyz-style Bottom Room Teleport Dock (normal + fullscreen) */}
+                  <div
+                    className={`border-t px-2.5 sm:px-3 py-2 space-y-2 ${
+                      isFullscreen
+                        ? 'border-slate-800 bg-slate-900/95 text-slate-100'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 overflow-x-auto">
+                        <span
+                          className={`text-[11px] font-bold uppercase tracking-wider shrink-0 mr-1 ${
+                            isFullscreen ? 'text-amber-400' : 'text-[#0F2547] dark:text-amber-400'
+                          }`}
+                        >
+                          Teleport To
+                        </span>
+                        {FLOOR_ORDER.map((f) => (
+                          <button
+                            key={f}
+                            type="button"
+                            onClick={() => setDockFloor(f)}
+                            className={`min-h-[34px] px-2.5 py-1 rounded-md text-xs font-bold shrink-0 transition-colors ${
+                              dockFloor === f
+                                ? isFullscreen
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'bg-[#0F2547] text-white dark:bg-amber-500 dark:text-slate-950'
+                                : isFullscreen
+                                  ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                  : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100'
+                            }`}
+                          >
+                            {f}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {insideRoom ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const out = getOutsideDoorSpot(insideRoom, building.gridWidth, building.gridHeight);
+                              setInsideRoom(null);
+                              playPixelSfx('step');
+                              sendWs('player:move', { floor, x: out.x, y: out.y, dir: 'down' });
+                            }}
+                            className="flex min-h-[34px] items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                          >
+                            <DoorOpen className="h-3.5 w-3.5" />
+                            <span>Walk Hallway</span>
+                          </button>
+                        ) : (
+                          <span className={`text-[11px] font-medium ${isFullscreen ? 'text-slate-400' : 'text-slate-500 dark:text-slate-400'}`}>
+                            {FLOOR_LABELS[dockFloor]}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 overflow-x-auto pb-0.5 touch-pan-x">
+                      {building.rooms
+                        .filter((r) => r.floor === dockFloor)
+                        .map((rm) => {
+                          const isCurrent = insideRoom?.id === rm.id;
+                          const count = occupancy[rm.id] || 0;
+                          const dotColor =
+                            rm.category === 'canteen'
+                              ? 'bg-amber-500'
+                              : rm.category === 'court'
+                                ? 'bg-orange-500'
+                                : rm.category === 'lab'
+                                  ? 'bg-cyan-500'
+                                  : rm.category === 'library'
+                                    ? 'bg-emerald-500'
+                                    : rm.category === 'clinic'
+                                      ? 'bg-rose-500'
+                                      : rm.category === 'stairs' || rm.category === 'elevator'
+                                        ? 'bg-violet-500'
+                                        : 'bg-blue-500';
+                          return (
+                            <button
+                              key={rm.id}
+                              type="button"
+                              onClick={() => teleportToRoom(rm)}
+                              className={`min-h-[44px] shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 flex items-center gap-2 text-xs font-semibold transition-all active:scale-[0.98] ${
+                                isCurrent
+                                  ? isFullscreen
+                                    ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
+                                    : 'bg-[#0F2547] text-white border-[#0F2547] dark:bg-amber-500 dark:text-slate-950 dark:border-amber-500 shadow-sm'
+                                  : isFullscreen
+                                    ? 'bg-slate-800/90 text-slate-100 border-slate-700 hover:border-amber-400/60 hover:bg-slate-800'
+                                    : 'bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-[#0F2547] dark:hover:border-amber-400'
+                              }`}
+                            >
+                              <span className={`h-2.5 w-2.5 rounded-sm shrink-0 ${dotColor}`} />
+                              <span>{rm.name}</span>
+                              <span
+                                className={`text-[10px] font-bold tabular-nums px-1.5 py-0.5 rounded ${
+                                  isCurrent
+                                    ? isFullscreen
+                                      ? 'bg-slate-950/20 text-slate-950'
+                                      : 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
+                                    : isFullscreen
+                                      ? 'bg-slate-900 text-slate-300'
+                                      : 'bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {count}/{rm.capacity}
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
+                  </div>
                 </div>
 
                 {/* Comic Speech Quick-Bubbles + Touch D-pad + Joystick Customizer */}
@@ -883,7 +1048,7 @@ export default function App() {
                         key={phrase}
                         type="button"
                         onClick={() => sendQuickSpeech(phrase)}
-                        className="rounded-full border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800"
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-amber-50 dark:hover:bg-slate-800"
                       >
                         {phrase}
                       </button>

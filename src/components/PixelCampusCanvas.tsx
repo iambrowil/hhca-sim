@@ -47,6 +47,7 @@ interface PixelCampusCanvasProps {
   dpadDir: { dx: number; dy: number } | null;
   joystickInput?: JoystickVector | null;
   isFullscreen?: boolean;
+  cameraMode?: 'closeup' | 'overview';
 }
 
 const TILE = 32;
@@ -506,17 +507,6 @@ function drawZoomedRoomInterior(
   ctx.font = '700 11px "Public Sans", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('EXIT TO HALLWAY', 16 * TILE, 18.3 * TILE);
-
-  // Room Banner Header
-  ctx.save();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-  drawRoundedRect(ctx, 16, 12, 340, 28, 8);
-  ctx.fill();
-  ctx.fillStyle = '#FDE047';
-  ctx.font = '700 12px "Public Sans", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.fillText(`INSIDE: ${room.name} (${room.floor})`, 28, 30);
-  ctx.restore();
 }
 
 function drawComicSpeechBubble(ctx: CanvasRenderingContext2D, cx: number, topY: number, text: string) {
@@ -722,6 +712,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
   dpadDir,
   joystickInput,
   isFullscreen = false,
+  cameraMode = 'closeup',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keysRef = useRef<Record<string, boolean>>({});
@@ -729,6 +720,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
   const doorCooldownUntilRef = useRef<number>(0);
   const teleportFlashRef = useRef<number>(0);
   const prevInsideIdRef = useRef<string | null>(null);
+  const camRef = useRef<{ x: number; y: number; zoom: number }>({ x: 0, y: 0, zoom: 2.35 });
 
   const stateRef = useRef({
     building,
@@ -744,6 +736,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     chatMessages,
     dpadDir,
     joystickInput,
+    cameraMode,
   });
 
   stateRef.current = {
@@ -760,6 +753,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     chatMessages,
     dpadDir,
     joystickInput,
+    cameraMode,
   };
 
   const callbacksRef = useRef({
@@ -909,6 +903,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const floorRooms = st.building.rooms.filter((r) => r.floor === st.floor);
 
       // Handle Room Entry / Exit Teleport Positioning
+      let snapCamera = false;
       const currentInsideId = st.insideRoom ? st.insideRoom.id : null;
       if (prevInsideIdRef.current !== currentInsideId) {
         const prevId = prevInsideIdRef.current;
@@ -916,6 +911,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         walkTargetRef.current = null;
         teleportFlashRef.current = 1;
         doorCooldownUntilRef.current = now + 950;
+        snapCamera = true;
 
         if (st.insideRoom) {
           // Spawn inside room just above Exit Door Mat
@@ -937,6 +933,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const me = st.players.find((p) => p.id === st.selfId);
       if (localPos.floor !== st.floor) {
         localPos.floor = st.floor;
+        snapCamera = true;
         if (!st.insideRoom && me && me.floor === st.floor) {
           localPos.x = me.x;
           localPos.y = me.y;
@@ -1087,6 +1084,19 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const W = st.building.gridWidth * TILE;
       const H = st.building.gridHeight * TILE;
       ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, W, H);
+
+      // Update smooth clamped RPG camera
+      const targetZoom = st.cameraMode === 'overview' ? 1 : st.insideRoom ? 1.7 : 2.35;
+      const cam = camRef.current;
+      const camAlpha = snapCamera ? 1 : Math.min(1, dt * 10);
+      cam.zoom = cam.zoom + (targetZoom - cam.zoom) * camAlpha;
+      const viewW = st.building.gridWidth / cam.zoom;
+      const viewH = st.building.gridHeight / cam.zoom;
+      const tCamX = Math.max(0, Math.min(st.building.gridWidth - viewW, localPos.x - viewW / 2));
+      const tCamY = Math.max(0, Math.min(st.building.gridHeight - viewH, localPos.y - viewH / 2));
+      cam.x = cam.x + (tCamX - cam.x) * camAlpha;
+      cam.y = cam.y + (tCamY - cam.y) * camAlpha;
 
       const recentChatMap = new Map<string, string>();
       const cutoff = Date.now() - 5500;
@@ -1095,6 +1105,11 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           recentChatMap.set(m.senderId, m.text);
         }
       }
+
+      // Apply Close-Up Camera Transform to World
+      ctx.save();
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-cam.x * TILE, -cam.y * TILE);
 
       if (st.insideRoom) {
         // FULL-CANVAS ZOOMED RPG ROOM INTERIOR VIEW
@@ -1270,6 +1285,21 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
       }
 
+      // Restore world camera transform before drawing screen-space overlays & HUD
+      ctx.restore();
+
+      if (st.insideRoom) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
+        drawRoundedRect(ctx, 14, 12, 340, 28, 8);
+        ctx.fill();
+        ctx.fillStyle = '#FDE047';
+        ctx.font = '700 12px "Public Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText(`INSIDE: ${st.insideRoom.name} (${st.insideRoom.floor})`, 24, 30);
+        ctx.restore();
+      }
+
       // Lighting & Weather Pass
       if (st.timeWeather.phase === 'evening') {
         ctx.fillStyle = 'rgba(217, 119, 6, 0.14)';
@@ -1323,10 +1353,11 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const scaleX = (building.gridWidth * TILE) / rect.width;
-    const scaleY = (building.gridHeight * TILE) / rect.height;
-    const gx = ((e.clientX - rect.left) * scaleX) / TILE;
-    const gy = ((e.clientY - rect.top) * scaleY) / TILE;
+    const canvasPxX = ((e.clientX - rect.left) / rect.width) * (building.gridWidth * TILE);
+    const canvasPxY = ((e.clientY - rect.top) / rect.height) * (building.gridHeight * TILE);
+    const cam = camRef.current;
+    const gx = canvasPxX / (TILE * cam.zoom) + cam.x;
+    const gy = canvasPxY / (TILE * cam.zoom) + cam.y;
     walkTargetRef.current = { x: gx, y: gy };
   };
 
