@@ -663,7 +663,7 @@ function drawZoomedRoomInterior(
     ctx.fillStyle = '#FEF3C7';
     for (let tx = 0; tx < W; tx += 32) {
       for (let ty = 0; ty < H; ty += 32) {
-        if ((tx / 32 + ty / 32) % 2 === 0) ctx.fillRect(tx, ty, 32, 32);
+        if ((tx / 32 + ty / 32) % 2 === 0) ctx.fillRect(tx, ty, 32.5, 32.5);
       }
     }
   } else {
@@ -1179,7 +1179,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
   const doorCooldownUntilRef = useRef<number>(0);
   const teleportFlashRef = useRef<number>(0);
   const prevInsideIdRef = useRef<string | null>(null);
-  const camRef = useRef<{ x: number; y: number; zoom: number; scale: number }>({ x: 0, y: 0, zoom: 3.2, scale: 3.2 });
+  const camRef = useRef<{ x: number; y: number; zoom: number; scale: number }>({ x: 0, y: 0, zoom: 3.2, scale: 0 });
   const sittingPropIdRef = useRef<string | null>(null);
   const waveUntilRef = useRef<number>(0);
   const propPulseRef = useRef<Record<string, number>>({});
@@ -1745,18 +1745,20 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
       const containScale = Math.min(viewCssW / W, viewCssH / H);
       const coverScale = Math.max(viewCssW / W, viewCssH / H);
-      const targetZoom =
+      const clampedZoomScale = Math.max(0.6, Math.min(1.5, st.zoomScale));
+      const targetScale =
         st.cameraMode === 'overview'
-          ? 1
-          : (st.insideRoom ? 2.45 : 3.2) * Math.max(0.6, Math.min(1.5, st.zoomScale));
+          ? containScale
+          : coverScale * (st.insideRoom ? 2.45 : 3.2) * clampedZoomScale;
 
       const cam = camRef.current;
-      const camAlpha = snapCamera ? 1 : Math.min(1, dt * 10);
-      cam.zoom = cam.zoom + (targetZoom - cam.zoom) * camAlpha;
+      const isFirstScale = cam.scale <= 0;
+      const camAlpha = snapCamera || isFirstScale ? 1 : Math.min(1, dt * 10);
+      cam.scale = isFirstScale ? targetScale : cam.scale + (targetScale - cam.scale) * camAlpha;
+      if (Math.abs(targetScale - cam.scale) < 0.002) cam.scale = targetScale;
 
-      const effectiveScale =
-        st.cameraMode === 'overview' ? containScale * cam.zoom : coverScale * (cam.zoom / 1.0);
-      cam.scale = effectiveScale;
+      const effectiveScale = cam.scale;
+      cam.zoom = effectiveScale / Math.max(0.1, coverScale);
 
       const visibleWorldW = viewCssW / effectiveScale;
       const visibleWorldH = viewCssH / effectiveScale;
@@ -1770,8 +1772,10 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           ? (H - visibleWorldH) / 2
           : Math.max(0, Math.min(H - visibleWorldH, localPos.y * TILE - visibleWorldH / 2));
 
-      cam.x = cam.x + (targetCamPxX - cam.x) * camAlpha;
-      cam.y = cam.y + (targetCamPxY - cam.y) * camAlpha;
+      cam.x = isFirstScale ? targetCamPxX : cam.x + (targetCamPxX - cam.x) * camAlpha;
+      cam.y = isFirstScale ? targetCamPxY : cam.y + (targetCamPxY - cam.y) * camAlpha;
+      if (Math.abs(targetCamPxX - cam.x) < 0.05) cam.x = targetCamPxX;
+      if (Math.abs(targetCamPxY - cam.y) < 0.05) cam.y = targetCamPxY;
 
       // Dark slate backdrop when Overview mode shows letterbox around map
       ctx.fillStyle = '#0B1324';
@@ -2083,7 +2087,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
 
     rafId = requestAnimationFrame(renderFrame);
     return () => cancelAnimationFrame(rafId);
-  }, [building.gridWidth, building.gridHeight, floor]);
+  }, [building.gridWidth, building.gridHeight]);
 
   const handleCanvasPointer = (e: React.MouseEvent<HTMLCanvasElement>) => {
     unlockCampusAudio();

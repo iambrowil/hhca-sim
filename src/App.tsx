@@ -10,6 +10,7 @@ import {
   Compass,
   DoorOpen,
   Eye,
+  EyeOff,
   Hand,
   LogOut,
   MapPin,
@@ -42,6 +43,7 @@ import {
   type JoystickVector,
   type NearbyPrompt,
 } from './components/PixelCampusCanvas';
+import { UpperLeftChatHud } from './components/UpperLeftChatHud';
 import { DEFAULT_BUILDING_CONFIG, getScheduleForGrade } from './data/campusCatalog';
 import { testFirestoreConnection } from './lib/firebase';
 import { loadOfflineCampusCache, saveOfflineCampusCache } from './lib/hardwareApis';
@@ -105,6 +107,7 @@ type SideDrawerKind = 'chat' | 'freedom' | 'peers' | 'admin' | null;
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [muted, setMuted] = useState(() => isSfxMuted());
+  const [hudVisible, setHudVisible] = useState(true);
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.pathname.replace(/\/+$/, '') === '/admin',
   );
@@ -194,6 +197,14 @@ export default function App() {
   }, [floor]);
 
   useEffect(() => {
+    if (!hudVisible) {
+      setJoystickVec(null);
+      setShowQuickEmotes(false);
+      setShowJoystickCustomizer(false);
+    }
+  }, [hudVisible]);
+
+  useEffect(() => {
     const onPopState = () => {
       setIsAdminRoute(window.location.pathname.replace(/\/+$/, '') === '/admin');
     };
@@ -217,6 +228,15 @@ export default function App() {
       playCampusSfx('ui_click');
     }
   };
+
+  const toggleHudVisibility = useCallback(() => {
+    unlockCampusAudio();
+    setHudVisible((prev) => {
+      const next = !prev;
+      playCampusSfx(next ? 'ui_open' : 'ui_close');
+      return next;
+    });
+  }, []);
 
   const openDrawer = useCallback((next: SideDrawerKind) => {
     unlockCampusAudio();
@@ -256,6 +276,9 @@ export default function App() {
       if (e.code === 'KeyF') {
         e.preventDefault();
         void toggleNativeFullscreen();
+      } else if (e.code === 'KeyH') {
+        e.preventDefault();
+        toggleHudVisibility();
       } else if (e.code === 'Escape' && drawerRef.current) {
         setDrawer(null);
         playCampusSfx('ui_close');
@@ -267,7 +290,7 @@ export default function App() {
       document.removeEventListener('fullscreenchange', onFsChange);
       window.removeEventListener('keydown', onKey);
     };
-  }, [toggleNativeFullscreen]);
+  }, [toggleNativeFullscreen, toggleHudVisibility]);
 
   // Initial connection check + bootstrap
   useEffect(() => {
@@ -559,6 +582,7 @@ export default function App() {
 
   const onStairsOrElevator = selfRoom?.category === 'stairs' || selfRoom?.category === 'elevator';
   const zoomDisplayPct = Math.round((cameraMode === 'overview' ? 1 : 3.2 * zoomScale) * 100);
+  const zoneLabel = insideRoom ? insideRoom.name : `${building.shortName} · ${FLOOR_LABELS[floor]}`;
 
   return (
     <AppErrorBoundary>
@@ -613,478 +637,469 @@ export default function App() {
             onZoomScaleChange={setZoomScale}
           />
 
-          {/* Customizable Floating Touch Joystick */}
-          <ModifiableJoystick
-            onChange={setJoystickVec}
-            showCustomizer={showJoystickCustomizer}
-            onToggleCustomizer={() => {
-              playCampusSfx('ui_click');
-              setShowJoystickCustomizer((s) => !s);
-            }}
-          />
-        </div>
-
-        {/* TOP EDGE HUD BAR (Brand Status · Notices · Audio / Fullscreen / Sign Out) */}
-        <header className="pointer-events-none fixed top-2.5 inset-x-2.5 sm:inset-x-4 z-30 flex items-start justify-between gap-2">
-          {/* Top-Left Identity & Zone Pill */}
-          <div className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950/75 px-3 py-2 backdrop-blur-md shadow-lg">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F2547] text-amber-400 font-bold text-xs border border-amber-400/30 shrink-0">
-              {floor}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-white truncate">
-                <span className="truncate">
-                  {insideRoom ? insideRoom.name : `${building.shortName} · ${FLOOR_LABELS[floor]}`}
-                </span>
-              </div>
-              <div className="flex items-center gap-1.5 text-[10px] text-slate-300">
-                <span className="truncate">{user.displayName}</span>
-                <span>·</span>
-                <span className="text-amber-300 font-semibold">{user.gradeLevel}</span>
-                <span className="hidden sm:inline">·</span>
-                <span className="hidden sm:inline capitalize text-slate-400">
-                  {timeWeather.phase} / {timeWeather.weather}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          {/* Top-Center Live Room / Wayfinder / Toast */}
-          <div className="pointer-events-none hidden md:flex flex-col items-center gap-1.5 max-w-md">
-            {chaos.bannerText && chaos.bannerExpiresAt > Date.now() && (
-              <div className="pointer-events-auto rounded-lg bg-amber-500 px-3.5 py-1 text-xs font-bold text-slate-950 shadow-lg">
-                CAMPUS NOTICE: {chaos.bannerText}
-              </div>
-            )}
-            {campusToast && (
-              <div className="rounded-lg border border-amber-400/40 bg-slate-950/85 px-3.5 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md shadow-lg">
-                {campusToast}
-              </div>
-            )}
-            {routeSteps.length > 0 && !insideRoom && (
-              <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-sky-400/30 bg-slate-950/80 px-3 py-1.5 text-xs text-sky-200 backdrop-blur-md shadow-lg">
-                <Navigation className="h-3.5 w-3.5 text-sky-400 shrink-0" />
-                <span className="truncate max-w-[260px]">
-                  {routeSteps.map((s) => s.instruction).join(' → ')}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setTargetRoomId('')}
-                  className="text-slate-400 hover:text-white"
-                  aria-label="Clear route"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Top-Right Compact Controls */}
-          <div className="pointer-events-auto flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/75 p-1.5 backdrop-blur-md shadow-lg">
-            <button
-              type="button"
-              onClick={toggleMute}
-              className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors ${
-                muted
-                  ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30'
-                  : 'bg-white/10 text-emerald-300 hover:bg-white/20'
-              }`}
-              title={muted ? 'Unmute Sounds' : 'Mute Sounds'}
-              aria-label={muted ? 'Unmute Sounds' : 'Mute Sounds'}
-            >
-              {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playCampusSfx('ui_click');
-                setDarkMode((d) => !d);
-              }}
-              className="hidden sm:flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-slate-200 hover:bg-white/20"
-              title="Toggle Drawer Theme"
-              aria-label="Toggle theme"
-            >
-              {darkMode ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => void toggleNativeFullscreen()}
-              className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/10 text-slate-200 hover:bg-white/20"
-              title="Browser Fullscreen (F)"
-              aria-label="Toggle Browser Fullscreen"
-            >
-              {isNativeFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={signOut}
-              className="flex h-9 items-center gap-1.5 rounded-lg bg-red-600/90 px-2.5 sm:px-3 text-xs font-bold text-white hover:bg-red-500"
-              title="Sign Out"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Exit</span>
-            </button>
-          </div>
-        </header>
-
-        {/* Mobile Toast Banner */}
-        {campusToast && (
-          <div className="md:hidden pointer-events-none fixed top-16 inset-x-4 z-30 flex justify-center">
-            <div className="rounded-lg border border-amber-400/40 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur">
-              {campusToast}
-            </div>
-          </div>
-        )}
-
-        {/* LEFT FLOATING GAME HUD RAIL (Floors · Camera 3.2x Zoom · Emote · Joystick) */}
-        <aside
-          aria-label="World & Camera Controls"
-          className="fixed left-2 sm:left-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2"
-        >
-          {/* Vertical Floor Elevator Stack (Top = RD -> Bottom = G) */}
-          <div className="flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl">
-            {[...FLOOR_ORDER].reverse().map((f) => (
-              <button
-                key={f}
-                type="button"
-                onClick={() => changeFloor(f)}
-                className={`min-h-[34px] min-w-[40px] rounded-lg px-2 py-1 text-[11px] font-bold transition-all ${
-                  floor === f
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-                title={`Go to ${FLOOR_LABELS[f]}`}
-              >
-                {f}
-              </button>
-            ))}
-          </div>
-
-          {/* Camera Close-Up & Zoom Controls */}
-          <div className="flex flex-col items-center gap-1 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl">
-            <button
-              type="button"
-              onClick={() => {
-                playCampusSfx('ui_click');
-                setCameraMode('closeup');
-                setZoomScale((z) => Math.min(1.5, Math.round((z + 0.15) * 20) / 20));
-              }}
-              className="flex h-9 w-10 items-center justify-center rounded-lg text-slate-200 hover:bg-white/15"
-              title="Zoom Closer"
-              aria-label="Zoom In"
-            >
-              <ZoomIn className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playCampusSfx('ui_click');
-                setCameraMode((m) => (m === 'closeup' ? 'overview' : 'closeup'));
-              }}
-              className={`flex flex-col items-center justify-center rounded-lg px-1.5 py-1 text-[9px] font-bold tabular-nums transition-colors ${
-                cameraMode === 'closeup'
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
-                  : 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
-              }`}
-              title="Toggle 3.2x Close-Up / Overview Map"
-            >
-              <Eye className="h-3.5 w-3.5 mb-0.5" />
-              <span>{cameraMode === 'overview' ? 'MAP' : `${(zoomDisplayPct / 100).toFixed(1)}x`}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playCampusSfx('ui_click');
-                setCameraMode('closeup');
-                setZoomScale((z) => Math.max(0.65, Math.round((z - 0.15) * 20) / 20));
-              }}
-              className="flex h-9 w-10 items-center justify-center rounded-lg text-slate-200 hover:bg-white/15"
-              title="Zoom Out"
-              aria-label="Zoom Out"
-            >
-              <ZoomOut className="h-4 w-4" />
-            </button>
-          </div>
-
-          {/* Emote & Joystick Config */}
-          <div className="flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl">
-            <button
-              type="button"
-              onClick={() => setEmoteWaveSeq((s) => s + 1)}
-              className="flex h-10 w-10 items-center justify-center rounded-lg text-amber-300 hover:bg-white/15"
-              title="Wave Emote"
-              aria-label="Wave Emote"
-            >
-              <Hand className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
+          {/* Customizable Floating Touch Joystick (hidden cleanly when HUD is hidden) */}
+          {hudVisible && (
+            <ModifiableJoystick
+              onChange={setJoystickVec}
+              showCustomizer={showJoystickCustomizer}
+              onToggleCustomizer={() => {
                 playCampusSfx('ui_click');
                 setShowJoystickCustomizer((s) => !s);
               }}
-              className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
-                showJoystickCustomizer
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'text-slate-200 hover:bg-white/15'
-              }`}
-              title="Customize Touch Joystick"
-              aria-label="Customize Joystick"
-            >
-              <SlidersHorizontal className="h-4 w-4" />
-            </button>
-          </div>
-        </aside>
+            />
+          )}
+        </div>
 
-        {/* RIGHT FLOATING GAME HUD RAIL (Chat · Freedom Wall · Peers · Admin · Quick Speech) */}
-        <aside
-          aria-label="Social & Campus Drawers"
-          className="fixed right-2 sm:right-3 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2"
-        >
-          <div className="flex flex-col gap-1.5 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl">
-            <button
-              type="button"
-              onClick={() => openDrawer('chat')}
-              className={`relative flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-all ${
-                drawer === 'chat'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-200 hover:bg-white/15'
-              }`}
-              title="Private & Community Chat"
-            >
-              <MessageCircle className="h-4 w-4" />
-              <span>Chat</span>
-              {unreadChat > 0 && drawer !== 'chat' && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
-                  {unreadChat > 9 ? '9+' : unreadChat}
-                </span>
+        {/* Minimal Show HUD Button when HUD is Hidden */}
+        {!hudVisible && (
+          <button
+            type="button"
+            onClick={toggleHudVisibility}
+            className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1.5 rounded-xl border border-white/20 bg-slate-950/65 px-3 py-2 text-xs font-bold text-white backdrop-blur-md shadow-lg hover:bg-slate-900 transition-opacity opacity-75 hover:opacity-100"
+            title="Show HUD & Buttons (H)"
+          >
+            <Eye className="h-4 w-4 text-amber-300" />
+            <span>Show HUD</span>
+          </button>
+        )}
+
+        {hudVisible && (
+          <>
+            {/* UPPER-LEFT LIVE CHATS HUD (Tabs: World | Private) */}
+            <UpperLeftChatHud
+              token={token}
+              user={user}
+              floor={floor}
+              zoneLabel={zoneLabel}
+              players={players}
+              chatMessages={chatMessages}
+              dmTarget={dmTarget}
+              onSelectDmTarget={setDmTarget}
+              onSendWorld={(text) => sendWs('chat:send', { channel: 'global', text })}
+              onOpenFullChat={() => openDrawer('chat')}
+            />
+
+            {/* TOP-CENTER NOTICES / WAYFINDER / TOASTS */}
+            <div className="pointer-events-none fixed top-2.5 left-1/2 -translate-x-1/2 z-30 hidden lg:flex flex-col items-center gap-1.5 max-w-md">
+              {chaos.bannerText && chaos.bannerExpiresAt > Date.now() && (
+                <div className="pointer-events-auto rounded-lg bg-amber-500 px-3.5 py-1 text-xs font-bold text-slate-950 shadow-lg">
+                  CAMPUS NOTICE: {chaos.bannerText}
+                </div>
               )}
-            </button>
+              {campusToast && (
+                <div className="rounded-lg border border-amber-400/40 bg-slate-950/85 px-3.5 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md shadow-lg">
+                  {campusToast}
+                </div>
+              )}
+              {routeSteps.length > 0 && !insideRoom && (
+                <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-sky-400/30 bg-slate-950/80 px-3 py-1.5 text-xs text-sky-200 backdrop-blur-md shadow-lg">
+                  <Navigation className="h-3.5 w-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate max-w-[260px]">
+                    {routeSteps.map((s) => s.instruction).join(' → ')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTargetRoomId('')}
+                    className="text-slate-400 hover:text-white"
+                    aria-label="Clear route"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
 
-            <button
-              type="button"
-              onClick={() => openDrawer('freedom')}
-              className={`flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-all ${
-                drawer === 'freedom'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-200 hover:bg-white/15'
-              }`}
-              title="Student Freedom Wall"
-            >
-              <MessageSquareHeart className="h-4 w-4" />
-              <span>Wall</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openDrawer('peers')}
-              className={`relative flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-all ${
-                drawer === 'peers'
-                  ? 'bg-amber-500 text-slate-950 shadow'
-                  : 'text-slate-200 hover:bg-white/15'
-              }`}
-              title="Online Classmates & GPS Finder"
-            >
-              <Users className="h-4 w-4" />
-              <span className="tabular-nums">{players.length}</span>
-            </button>
-
-            {user.role === 'admin' && (
+            {/* TOP-RIGHT COMPACT CONTROLS (Hide HUD · Mute · Theme · Fullscreen · Exit) */}
+            <div className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/78 p-1.5 backdrop-blur-md shadow-lg">
               <button
                 type="button"
-                onClick={() => openDrawer('admin')}
-                className={`flex min-h-[48px] min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1.5 text-[10px] font-bold transition-all ${
-                  drawer === 'admin'
-                    ? 'bg-amber-500 text-slate-950 shadow'
-                    : 'text-amber-300 hover:bg-white/15'
+                onClick={toggleHudVisibility}
+                className="flex h-8 items-center gap-1 rounded-lg bg-white/10 px-2.5 text-[11px] font-bold text-amber-200 hover:bg-white/20"
+                title="Hide HUD & Side Buttons (H)"
+                aria-label="Hide HUD"
+              >
+                <EyeOff className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Hide HUD</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleMute}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                  muted
+                    ? 'bg-red-500/20 text-red-300 hover:bg-red-500/30'
+                    : 'bg-white/10 text-emerald-300 hover:bg-white/20'
                 }`}
-                title="Admin Place & Campus Studio"
+                title={muted ? 'Unmute Sounds' : 'Mute Sounds'}
+                aria-label={muted ? 'Unmute Sounds' : 'Mute Sounds'}
               >
-                <Shield className="h-4 w-4" />
-                <span>Admin</span>
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </button>
-            )}
-          </div>
-
-          {/* Quick Speech Bubbles Popover Trigger */}
-          <div className="relative flex flex-col items-end">
-            <button
-              type="button"
-              onClick={() => {
-                playCampusSfx('ui_click');
-                setShowQuickEmotes((s) => !s);
-              }}
-              className={`flex min-h-[44px] min-w-[48px] flex-col items-center justify-center gap-0.5 rounded-xl border border-white/15 px-2 py-1.5 text-[10px] font-bold backdrop-blur-md shadow-xl transition-all ${
-                showQuickEmotes
-                  ? 'bg-amber-500 text-slate-950'
-                  : 'bg-slate-950/80 text-slate-200 hover:bg-slate-900'
-              }`}
-              title="Quick Speech Bubbles"
-            >
-              <Sparkles className="h-4 w-4" />
-              <span>Say</span>
-            </button>
-
-            {showQuickEmotes && (
-              <div className="absolute right-14 bottom-0 flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/90 p-2 backdrop-blur-md shadow-2xl min-w-[130px]">
-                {['Hey!', "What's up?", "Let's study!", 'Follow me!', 'GG!'].map((phrase) => (
-                  <button
-                    key={phrase}
-                    type="button"
-                    onClick={() => sendQuickSpeech(phrase)}
-                    className="rounded-lg bg-white/10 px-3 py-1.5 text-left text-xs font-semibold text-white hover:bg-amber-500 hover:text-slate-950 transition-colors"
-                  >
-                    {phrase}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {/* CENTER-BOTTOM INTERACTIVE PROMPT PILL & SLIM TELEPORT DOCK */}
-        <div className="pointer-events-none fixed bottom-2.5 inset-x-0 z-20 flex flex-col items-center gap-2 px-16 sm:px-24">
-          {/* Interactive Context Action Button (Keyboard [E] OR Direct Tap!) */}
-          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
-            {nearbyPrompt && (
-              <button
-                type="button"
-                onClick={() => setInteractTriggerSeq((s) => s + 1)}
-                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 shadow-xl hover:bg-amber-400 active:scale-95 transition-transform"
-              >
-                <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
-                  E
-                </span>
-                <span>{nearbyPrompt.label}</span>
-              </button>
-            )}
-
-            {insideRoom && (
-              <button
-                type="button"
-                onClick={() => {
-                  const out = getOutsideDoorSpot(insideRoom, building.gridWidth, building.gridHeight);
-                  setInsideRoom(null);
-                  playCampusSfx('door_exit');
-                  sendWs('player:move', { floor, x: out.x, y: out.y, dir: 'down' });
-                }}
-                className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-600/95 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg hover:bg-emerald-500"
-              >
-                <DoorOpen className="h-3.5 w-3.5" />
-                <span>Exit Room</span>
-              </button>
-            )}
-
-            {onStairsOrElevator && !insideRoom && (
-              <div className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/85 p-1 backdrop-blur-md shadow-lg">
-                {FLOOR_ORDER.indexOf(floor) < FLOOR_ORDER.length - 1 && (
-                  <button
-                    type="button"
-                    onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1])}
-                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950"
-                  >
-                    Up ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1]})
-                  </button>
-                )}
-                {FLOOR_ORDER.indexOf(floor) > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1])}
-                    className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-bold text-white"
-                  >
-                    Down ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1]})
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Slim Collapsible Room Quick-Teleport Dock */}
-          <div className="pointer-events-auto w-full max-w-2xl rounded-xl border border-white/15 bg-slate-950/80 px-2.5 py-1.5 backdrop-blur-md shadow-2xl">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1 overflow-x-auto">
-                <Compass className="h-3.5 w-3.5 text-amber-400 shrink-0 mr-0.5" />
-                {FLOOR_ORDER.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => {
-                      playCampusSfx('ui_click');
-                      setDockFloor(f);
-                      setDockExpanded(true);
-                    }}
-                    className={`min-h-[30px] rounded-md px-2 py-0.5 text-[11px] font-bold shrink-0 transition-colors ${
-                      dockFloor === f
-                        ? 'bg-amber-500 text-slate-950'
-                        : 'text-slate-300 hover:bg-white/10'
-                    }`}
-                  >
-                    {f}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
                 onClick={() => {
                   playCampusSfx('ui_click');
-                  setDockExpanded((e) => !e);
+                  setDarkMode((d) => !d);
                 }}
-                className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-slate-300 hover:bg-white/10"
-                title={dockExpanded ? 'Minimize Room Dock' : 'Expand Room Dock'}
+                className="hidden sm:flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-slate-200 hover:bg-white/20"
+                title="Toggle Drawer Theme"
+                aria-label="Toggle theme"
               >
-                <span className="hidden sm:inline">{dockExpanded ? 'Hide' : 'Rooms'}</span>
-                {dockExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                {darkMode ? <Sun className="h-4 w-4 text-amber-300" /> : <Moon className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => void toggleNativeFullscreen()}
+                className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-slate-200 hover:bg-white/20"
+                title="Browser Fullscreen (F)"
+                aria-label="Toggle Browser Fullscreen"
+              >
+                {isNativeFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={signOut}
+                className="flex h-8 items-center gap-1 rounded-lg bg-red-600/90 px-2.5 text-[11px] font-bold text-white hover:bg-red-500"
+                title="Sign Out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Exit</span>
               </button>
             </div>
 
-            {dockExpanded && (
-              <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 touch-pan-x">
-                {building.rooms
-                  .filter((r) => r.floor === dockFloor)
-                  .map((rm) => {
-                    const isCurrent = insideRoom?.id === rm.id;
-                    const count = occupancy[rm.id] || 0;
-                    const dotColor =
-                      rm.category === 'canteen'
-                        ? 'bg-amber-400'
-                        : rm.category === 'court'
-                          ? 'bg-orange-400'
-                          : rm.category === 'lab'
-                            ? 'bg-cyan-400'
-                            : rm.category === 'library'
-                              ? 'bg-emerald-400'
-                              : rm.category === 'clinic'
-                                ? 'bg-rose-400'
-                                : rm.category === 'stairs' || rm.category === 'elevator'
-                                  ? 'bg-violet-400'
-                                  : 'bg-blue-400';
-                    return (
-                      <button
-                        key={rm.id}
-                        type="button"
-                        onClick={() => teleportToRoom(rm)}
-                        className={`min-h-[36px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-semibold transition-all active:scale-95 ${
-                          isCurrent
-                            ? 'bg-amber-500 text-slate-950 border-amber-300'
-                            : 'bg-white/10 text-slate-100 border-white/10 hover:bg-white/20'
-                        }`}
-                      >
-                        <span className={`h-2 w-2 rounded-sm shrink-0 ${dotColor}`} />
-                        <span>{rm.name}</span>
-                        <span
-                          className={`text-[10px] font-mono tabular-nums px-1 rounded ${
-                            isCurrent ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-950/50 text-slate-300'
-                          }`}
-                        >
-                          {count}/{rm.capacity}
-                        </span>
-                      </button>
-                    );
-                  })}
+            {/* Mobile Toast Banner */}
+            {campusToast && (
+              <div className="lg:hidden pointer-events-none fixed top-16 right-2.5 z-30 flex justify-end">
+                <div className="rounded-lg border border-amber-400/40 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur">
+                  {campusToast}
+                </div>
               </div>
             )}
-          </div>
-        </div>
+
+            {/* RIGHT SIDE FLOATING HUD RAIL (Compact, centered cleanly between Top-Right & Bottom-Right) */}
+            <aside
+              aria-label="Social & Campus Drawers"
+              className="fixed right-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1.5 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl"
+            >
+              <button
+                type="button"
+                onClick={() => openDrawer('chat')}
+                className={`relative flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  drawer === 'chat'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-200 hover:bg-white/15'
+                }`}
+                title="Full Private & Community Chat Inbox"
+              >
+                <MessageCircle className="h-4 w-4" />
+                <span>Chat</span>
+                {unreadChat > 0 && drawer !== 'chat' && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold text-white tabular-nums">
+                    {unreadChat > 9 ? '9+' : unreadChat}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openDrawer('freedom')}
+                className={`flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  drawer === 'freedom'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-200 hover:bg-white/15'
+                }`}
+                title="Student Freedom Wall"
+              >
+                <MessageSquareHeart className="h-4 w-4" />
+                <span>Wall</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openDrawer('peers')}
+                className={`relative flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  drawer === 'peers'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-200 hover:bg-white/15'
+                }`}
+                title="Online Classmates & GPS Finder"
+              >
+                <Users className="h-4 w-4" />
+                <span className="tabular-nums">{players.length}</span>
+              </button>
+
+              {user.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => openDrawer('admin')}
+                  className={`flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                    drawer === 'admin'
+                      ? 'bg-amber-500 text-slate-950 shadow'
+                      : 'text-amber-300 hover:bg-white/15'
+                  }`}
+                  title="Admin Place & Campus Studio"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>Admin</span>
+                </button>
+              )}
+
+              {/* Quick Speech Bubbles Popover Trigger */}
+              <div className="relative pt-1 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    playCampusSfx('ui_click');
+                    setShowQuickEmotes((s) => !s);
+                  }}
+                  className={`flex min-h-[42px] w-full flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                    showQuickEmotes
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-200 hover:bg-white/15'
+                  }`}
+                  title="Quick Speech Bubbles"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  <span>Say</span>
+                </button>
+
+                {showQuickEmotes && (
+                  <div className="absolute right-14 bottom-0 flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/92 p-2 backdrop-blur-md shadow-2xl min-w-[130px]">
+                    {['Hey!', "What's up?", "Let's study!", 'Follow me!', 'GG!'].map((phrase) => (
+                      <button
+                        key={phrase}
+                        type="button"
+                        onClick={() => sendQuickSpeech(phrase)}
+                        className="rounded-lg bg-white/10 px-3 py-1.5 text-left text-xs font-semibold text-white hover:bg-amber-500 hover:text-slate-950 transition-colors"
+                      >
+                        {phrase}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </aside>
+
+            {/* LOWER-RIGHT CAMERA ZOOM, WAVE & JOYSTICK CAPSULE (Zero overlap!) */}
+            <div className="fixed bottom-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/80 p-1 backdrop-blur-md shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  playCampusSfx('ui_click');
+                  setCameraMode('closeup');
+                  setZoomScale((z) => Math.min(1.5, Math.round((z + 0.15) * 20) / 20));
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:bg-white/15"
+                title="Zoom Closer"
+                aria-label="Zoom In"
+              >
+                <ZoomIn className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playCampusSfx('ui_click');
+                  setCameraMode((m) => (m === 'closeup' ? 'overview' : 'closeup'));
+                }}
+                className={`flex h-8 items-center gap-1 rounded-lg px-2 text-[10px] font-bold tabular-nums transition-colors ${
+                  cameraMode === 'closeup'
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                    : 'bg-sky-500/20 text-sky-300 border border-sky-400/30'
+                }`}
+                title="Toggle Close-Up / Overview Map"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>{cameraMode === 'overview' ? 'MAP' : `${(zoomDisplayPct / 100).toFixed(1)}x`}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playCampusSfx('ui_click');
+                  setCameraMode('closeup');
+                  setZoomScale((z) => Math.max(0.65, Math.round((z - 0.15) * 20) / 20));
+                }}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:bg-white/15"
+                title="Zoom Out"
+                aria-label="Zoom Out"
+              >
+                <ZoomOut className="h-4 w-4" />
+              </button>
+              <div className="h-5 w-px bg-white/15 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => setEmoteWaveSeq((s) => s + 1)}
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-amber-300 hover:bg-white/15"
+                title="Wave Emote"
+                aria-label="Wave Emote"
+              >
+                <Hand className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  playCampusSfx('ui_click');
+                  setShowJoystickCustomizer((s) => !s);
+                }}
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                  showJoystickCustomizer
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-200 hover:bg-white/15'
+                }`}
+                title="Customize Touch Joystick"
+                aria-label="Customize Joystick"
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* CENTER-BOTTOM INTERACTIVE PROMPT PILL & SLIM FLOORS / TELEPORT DOCK */}
+            <div className="pointer-events-none fixed bottom-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-2 w-[calc(100vw-220px)] sm:w-auto sm:max-w-[540px] lg:max-w-[660px]">
+              {/* Interactive Context Action Button (Keyboard [E] OR Direct Tap!) */}
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2">
+                {nearbyPrompt && (
+                  <button
+                    type="button"
+                    onClick={() => setInteractTriggerSeq((s) => s + 1)}
+                    className="flex min-h-[42px] items-center gap-2 rounded-xl border border-amber-300/70 bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-xl hover:bg-amber-400 active:scale-95 transition-transform"
+                  >
+                    <span className="rounded bg-slate-950 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                      E
+                    </span>
+                    <span>{nearbyPrompt.label}</span>
+                  </button>
+                )}
+
+                {insideRoom && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const out = getOutsideDoorSpot(insideRoom, building.gridWidth, building.gridHeight);
+                      setInsideRoom(null);
+                      playCampusSfx('door_exit');
+                      sendWs('player:move', { floor, x: out.x, y: out.y, dir: 'down' });
+                    }}
+                    className="flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/50 bg-emerald-600/95 px-3 py-1.5 text-xs font-bold text-white shadow-lg hover:bg-emerald-500"
+                  >
+                    <DoorOpen className="h-3.5 w-3.5" />
+                    <span>Exit Room</span>
+                  </button>
+                )}
+
+                {onStairsOrElevator && !insideRoom && (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/85 p-1 backdrop-blur-md shadow-lg">
+                    {FLOOR_ORDER.indexOf(floor) < FLOOR_ORDER.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1])}
+                        className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-slate-950"
+                      >
+                        Up ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1]})
+                      </button>
+                    )}
+                    {FLOOR_ORDER.indexOf(floor) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1])}
+                        className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white"
+                      >
+                        Down ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1]})
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Slim Collapsible Floor & Room Quick-Teleport Strip */}
+              <div className="pointer-events-auto w-full rounded-xl border border-white/15 bg-slate-950/80 px-2 py-1.5 backdrop-blur-md shadow-2xl">
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1 overflow-x-auto">
+                    <Compass className="h-3.5 w-3.5 text-amber-400 shrink-0 mr-0.5" />
+                    {FLOOR_ORDER.map((f) => (
+                      <button
+                        key={f}
+                        type="button"
+                        onClick={() => {
+                          if (floor !== f) {
+                            changeFloor(f);
+                          } else {
+                            playCampusSfx('ui_click');
+                            setDockFloor(f);
+                            setDockExpanded(true);
+                          }
+                        }}
+                        className={`min-h-[28px] rounded-md px-2 py-0.5 text-[11px] font-bold shrink-0 transition-colors ${
+                          dockFloor === f
+                            ? 'bg-amber-500 text-slate-950'
+                            : 'text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playCampusSfx('ui_click');
+                      setDockExpanded((e) => !e);
+                    }}
+                    className="flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold text-slate-300 hover:bg-white/10 shrink-0"
+                    title={dockExpanded ? 'Hide Room List' : 'Show Room List'}
+                  >
+                    <span className="hidden sm:inline">{dockExpanded ? 'Hide' : 'Rooms'}</span>
+                    {dockExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+
+                {dockExpanded && (
+                  <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5 touch-pan-x">
+                    {building.rooms
+                      .filter((r) => r.floor === dockFloor)
+                      .map((rm) => {
+                        const isCurrent = insideRoom?.id === rm.id;
+                        const count = occupancy[rm.id] || 0;
+                        const dotColor =
+                          rm.category === 'canteen'
+                            ? 'bg-amber-400'
+                            : rm.category === 'court'
+                              ? 'bg-orange-400'
+                              : rm.category === 'lab'
+                                ? 'bg-cyan-400'
+                                : rm.category === 'library'
+                                  ? 'bg-emerald-400'
+                                  : rm.category === 'clinic'
+                                    ? 'bg-rose-400'
+                                    : rm.category === 'stairs' || rm.category === 'elevator'
+                                      ? 'bg-violet-400'
+                                      : 'bg-blue-400';
+                        return (
+                          <button
+                            key={rm.id}
+                            type="button"
+                            onClick={() => teleportToRoom(rm)}
+                            className={`min-h-[34px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-semibold transition-all active:scale-95 ${
+                              isCurrent
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'bg-white/10 text-slate-100 border-white/10 hover:bg-white/20'
+                            }`}
+                          >
+                            <span className={`h-2 w-2 rounded-sm shrink-0 ${dotColor}`} />
+                            <span>{rm.name}</span>
+                            <span
+                              className={`text-[10px] font-mono tabular-nums px-1 rounded ${
+                                isCurrent ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-950/50 text-slate-300'
+                              }`}
+                            >
+                              {count}/{rm.capacity}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </>
+        )}
 
         {/* SLIDE-OVER RIGHT SIDE DRAWERS (Chat · Freedom Wall · Peers/Finder · Admin Studio) */}
         {drawer && (
