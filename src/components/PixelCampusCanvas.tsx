@@ -2,16 +2,19 @@ import React, { useEffect, useRef } from 'react';
 import { CAMPUS_NPCS } from '../data/campusCatalog';
 import type { WaypointStep } from '../lib/pathfinding';
 import { playCampusSfx, unlockCampusAudio } from '../lib/soundEngine';
-import type {
-  BuildingConfig,
-  CampusRoom,
-  ChaosState,
-  ChatMessage,
-  DayPhase,
-  EmergencyState,
-  FloorId,
-  LivePlayer,
-  WeatherType,
+import {
+  getBuildingFloors,
+  type BuildingConfig,
+  type CampusProp,
+  type CampusRoom,
+  type CampusWall,
+  type ChaosState,
+  type ChatMessage,
+  type DayPhase,
+  type EmergencyState,
+  type FloorId,
+  type LivePlayer,
+  type WeatherType,
 } from '../types/campus';
 
 export interface JoystickVector {
@@ -159,6 +162,104 @@ function getInteriorColliders(room: CampusRoom): SolidRect[] {
     }
   }
   return boxes;
+}
+
+function wallToSolidBoxes(wall: CampusWall): SolidRect[] {
+  const boxes: SolidRect[] = [];
+  const halfT = Math.max(0.14, (wall.thickness || 0.3) / 2);
+  const len = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
+  if (len < 0.05) return boxes;
+  const steps = Math.max(2, Math.ceil(len * 3));
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    if (wall.hasDoor && len >= 2 && t > 0.35 && t < 0.65) continue;
+    const cx = wall.x1 + (wall.x2 - wall.x1) * t;
+    const cy = wall.y1 + (wall.y2 - wall.y1) * t;
+    boxes.push({ x: cx - halfT, y: cy - halfT, w: halfT * 2, h: halfT * 2 });
+  }
+  return boxes;
+}
+
+function getOverworldCustomWallsAndProps(
+  building: BuildingConfig,
+  floor: FloorId,
+  floorRooms: CampusRoom[],
+): { walls: CampusWall[]; props: CampusProp[] } {
+  const isInsideAnyRoom = (mx: number, my: number) =>
+    floorRooms.some(
+      (r) =>
+        r.category !== 'exit' &&
+        mx > r.x + 0.08 &&
+        mx < r.x + r.w - 0.08 &&
+        my > r.y + 0.08 &&
+        my < r.y + r.h - 0.08,
+    );
+
+  const walls = (building.walls || []).filter((w) => {
+    if (w.floor !== floor || w.roomId) return false;
+    const mx = (w.x1 + w.x2) / 2;
+    const my = (w.y1 + w.y2) / 2;
+    return !isInsideAnyRoom(mx, my);
+  });
+
+  const props = (building.props || []).filter((p) => {
+    if (p.floor !== floor || p.roomId) return false;
+    const mx = p.x + p.w / 2;
+    const my = p.y + p.h / 2;
+    return !isInsideAnyRoom(mx, my);
+  });
+
+  return { walls, props };
+}
+
+function getRoomCustomWallsAndProps(
+  building: BuildingConfig,
+  room: CampusRoom,
+): { walls: CampusWall[]; props: CampusProp[] } {
+  const rw = Math.max(1, room.w);
+  const rh = Math.max(1, room.h);
+  const intW = 27.6;
+  const intH = 13.4;
+  const offX = 2.2;
+  const offY = 3.3;
+
+  const belongsToRoom = (mx: number, my: number, taggedId?: string) => {
+    if (taggedId) return taggedId === room.id;
+    return mx >= room.x - 0.05 && mx <= room.x + rw + 0.05 && my >= room.y - 0.05 && my <= room.y + rh + 0.05;
+  };
+
+  const mapX = (wx: number) => offX + Math.max(0, Math.min(1, (wx - room.x) / rw)) * intW;
+  const mapY = (wy: number) => offY + Math.max(0, Math.min(1, (wy - room.y) / rh)) * intH;
+
+  const walls: CampusWall[] = (building.walls || [])
+    .filter((w) => w.floor === room.floor && belongsToRoom((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, w.roomId))
+    .map((w) => ({
+      ...w,
+      x1: mapX(w.x1),
+      y1: mapY(w.y1),
+      x2: mapX(w.x2),
+      y2: mapY(w.y2),
+      thickness: Math.max(0.26, Math.min(0.45, (w.thickness || 0.3) * 1.15)),
+    }));
+
+  const scaleX = Math.min(2.2, intW / rw);
+  const scaleY = Math.min(2.2, intH / rh);
+
+  const props: CampusProp[] = (building.props || [])
+    .filter((p) => p.floor === room.floor && belongsToRoom(p.x + p.w / 2, p.y + p.h / 2, p.roomId))
+    .map((p) => {
+      const pw = Math.max(0.95, Math.min(4.6, p.w * scaleX));
+      const ph = Math.max(0.95, Math.min(3.8, p.h * scaleY));
+      const px = Math.max(offX, Math.min(offX + intW - pw, mapX(p.x)));
+      let py = Math.max(offY, Math.min(offY + intH - ph, mapY(p.y)));
+      // Keep exit door pocket clear around x=14..18, y=17+
+      if (py + ph > 16.6 && px < 18.2 && px + pw > 13.8) {
+        py = Math.max(offY, 16.5 - ph);
+      }
+      return { ...p, x: px, y: py, w: pw, h: ph };
+    });
+
+  return { walls, props };
 }
 
 function getOverworldProps(floor: FloorId, rooms: CampusRoom[]): InteractiveProp[] {
@@ -522,6 +623,395 @@ function drawBookshelf(ctx: CanvasRenderingContext2D, px: number, py: number, w 
   }
 }
 
+function drawCustomWallVisual(ctx: CanvasRenderingContext2D, wall: CampusWall) {
+  const x1 = wall.x1 * TILE;
+  const y1 = wall.y1 * TILE;
+  const x2 = wall.x2 * TILE;
+  const y2 = wall.y2 * TILE;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy);
+  if (len < 4) return;
+  const thickPx = Math.max(6, (wall.thickness || 0.3) * TILE);
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  const drawSegment = (ax: number, ay: number, bx: number, by: number) => {
+    // Soft shadow
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.26)';
+    ctx.lineWidth = thickPx + 3;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay + 2.5);
+    ctx.lineTo(bx, by + 2.5);
+    ctx.stroke();
+
+    if (wall.style === 'glass') {
+      ctx.strokeStyle = '#0369A1';
+      ctx.lineWidth = thickPx;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+      ctx.lineWidth = Math.max(3, thickPx - 4);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    } else if (wall.style === 'safety_barrier') {
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = thickPx;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#1E293B';
+      ctx.lineWidth = Math.max(3, thickPx - 3);
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else if (wall.style === 'partition') {
+      ctx.strokeStyle = '#64748B';
+      ctx.lineWidth = thickPx;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = Math.max(2.5, thickPx - 4);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = thickPx + 2;
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#475569';
+      ctx.lineWidth = Math.max(3, thickPx - 2);
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+  };
+
+  if (wall.hasDoor && len >= TILE * 2) {
+    const gap = Math.min(len * 0.36, 36);
+    const tA = (len / 2 - gap / 2) / len;
+    const tB = (len / 2 + gap / 2) / len;
+    const mxA = x1 + dx * tA;
+    const myA = y1 + dy * tA;
+    const mxB = x1 + dx * tB;
+    const myB = y1 + dy * tB;
+    drawSegment(x1, y1, mxA, myA);
+    drawSegment(mxB, myB, x2, y2);
+
+    // Door threshold markers
+    ctx.fillStyle = '#F59E0B';
+    ctx.beginPath();
+    ctx.arc(mxA, myA, 3.2, 0, Math.PI * 2);
+    ctx.arc(mxB, myB, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    drawSegment(x1, y1, x2, y2);
+  }
+
+  ctx.restore();
+}
+
+function drawCampusFixtureVisual(ctx: CanvasRenderingContext2D, prop: CampusProp) {
+  const px = prop.x * TILE;
+  const py = prop.y * TILE;
+  const pw = prop.w * TILE;
+  const ph = prop.h * TILE;
+  const cx = px + pw / 2;
+  const cy = py + ph / 2;
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  if (prop.rotation) {
+    ctx.rotate((prop.rotation * Math.PI) / 180);
+  }
+  const hw = pw / 2;
+  const hh = ph / 2;
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.2)';
+  drawRoundedRect(ctx, -hw + 1.5, -hh + 2.5, pw, ph, 4);
+  ctx.fill();
+
+  switch (prop.type) {
+    case 'fire_extinguisher': {
+      ctx.fillStyle = '#E2E8F0';
+      drawRoundedRect(ctx, -hw + 2, -hh + 2, pw - 4, ph - 4, 4);
+      ctx.fill();
+      ctx.fillStyle = '#DC2626';
+      drawRoundedRect(ctx, -5.5, -7, 11, 14, 4);
+      ctx.fill();
+      ctx.fillStyle = '#FACC15';
+      ctx.fillRect(-2.5, -9, 5, 3);
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(3, -8, 4, 2.5);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-3.5, -2, 7, 3);
+      break;
+    }
+    case 'fire_alarm': {
+      ctx.fillStyle = '#B91C1C';
+      drawRoundedRect(ctx, -7, -8, 14, 16, 3);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-3.5, -2.5, 7, 6);
+      ctx.fillStyle = '#F59E0B';
+      ctx.beginPath();
+      ctx.arc(0, -5.5, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'fire_hose': {
+      ctx.fillStyle = '#991B1B';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#BAE6FD';
+      drawRoundedRect(ctx, -hw + 4, -hh + 4, pw - 8, ph - 8, 2);
+      ctx.fill();
+      ctx.strokeStyle = '#DC2626';
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.min(hw, hh) * 0.45, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+    case 'emergency_exit': {
+      ctx.fillStyle = '#065F46';
+      drawRoundedRect(ctx, -hw + 1, -hh + 2, pw - 2, ph - 4, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#6EE7B7';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 8px "Public Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('EXIT', 0, 3);
+      break;
+    }
+    case 'sprinkler_panel': {
+      ctx.fillStyle = '#DC2626';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 3);
+      ctx.fill();
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fillRect(-hw + 4, -2, pw - 8, 4);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(0, 0, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      break;
+    }
+    case 'first_aid': {
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#CBD5E1';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#EF4444';
+      ctx.fillRect(-5, -1.8, 10, 3.6);
+      ctx.fillRect(-1.8, -5, 3.6, 10);
+      break;
+    }
+    case 'lab_bench': {
+      ctx.fillStyle = '#1E293B';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#334155';
+      drawRoundedRect(ctx, -hw + 4, -hh + 4, pw - 8, ph - 8, 2);
+      ctx.fill();
+      // Sink & flasks
+      ctx.fillStyle = '#94A3B8';
+      drawRoundedRect(ctx, -hw + 6, -hh + 6, Math.min(16, pw * 0.28), ph - 12, 2);
+      ctx.fill();
+      ctx.fillStyle = '#06B6D4';
+      ctx.beginPath();
+      ctx.arc(hw * 0.25, -2, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#10B981';
+      ctx.beginPath();
+      ctx.arc(hw * 0.55, 2, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'fume_hood': {
+      ctx.fillStyle = '#E2E8F0';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      drawRoundedRect(ctx, -hw + 5, -hh + 4, pw - 10, ph - 10, 3);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.fillRect(-hw + 6, -hh + 5, pw - 12, ph - 12);
+      ctx.fillStyle = '#F59E0B';
+      ctx.fillRect(-hw + 6, hh - 5, pw - 12, 3);
+      break;
+    }
+    case 'microscope_desk': {
+      ctx.fillStyle = '#D97706';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#F8FAFC';
+      drawRoundedRect(ctx, -6, -6, 12, 12, 3);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38BDF8';
+      ctx.fillRect(6, -3, 6, 4);
+      break;
+    }
+    case 'safety_shower': {
+      ctx.fillStyle = '#065F46';
+      drawRoundedRect(ctx, -hw + 2, -hh + 2, pw - 4, ph - 4, 6);
+      ctx.fill();
+      ctx.fillStyle = '#FACC15';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.min(hw, hh) * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#E0F2FE';
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.min(hw, hh) * 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'robotics_table': {
+      ctx.fillStyle = '#1D4ED8';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.fillStyle = '#0F172A';
+      ctx.fillRect(-hw + 5, -hh + 5, pw - 10, ph - 10);
+      ctx.strokeStyle = '#38BDF8';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(-hw + 6, -hh + 6, pw - 12, ph - 12);
+      ctx.fillStyle = '#F59E0B';
+      drawRoundedRect(ctx, -7, -5, 14, 10, 2);
+      ctx.fill();
+      break;
+    }
+    case 'chem_cabinet': {
+      ctx.fillStyle = '#FACC15';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#78350F';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#DC2626';
+      ctx.beginPath();
+      ctx.moveTo(0, -6);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(0, 6);
+      ctx.lineTo(-6, 0);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'pc_station': {
+      drawDeskWithMonitor(ctx, -hw + 1, -hh + 1, pw - 2, true);
+      break;
+    }
+    case 'student_desk':
+    case 'teacher_desk': {
+      drawDeskWithMonitor(ctx, -hw + 1, -hh + 1, pw - 2, prop.type === 'teacher_desk');
+      break;
+    }
+    case 'whiteboard': {
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fillStyle = '#2563EB';
+      ctx.fillRect(-hw + 5, -2, pw * 0.55, 2.5);
+      break;
+    }
+    case 'bookshelf': {
+      drawBookshelf(ctx, -hw + 1, -hh + 1, pw - 2);
+      break;
+    }
+    case 'reading_table': {
+      ctx.fillStyle = '#B45309';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 6);
+      ctx.fill();
+      ctx.fillStyle = '#FEF3C7';
+      ctx.fillRect(-hw + 7, -hh + 5, 11, 8);
+      ctx.fillRect(hw - 18, hh - 13, 11, 8);
+      break;
+    }
+    case 'locker_bank': {
+      ctx.fillStyle = '#1E3A8A';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 3);
+      ctx.fill();
+      ctx.strokeStyle = '#60A5FA';
+      ctx.lineWidth = 1;
+      for (let lx = -hw + 5; lx < hw - 6; lx += 10) {
+        ctx.strokeRect(lx, -hh + 4, 8, ph - 8);
+      }
+      break;
+    }
+    case 'lounge_sofa': {
+      ctx.fillStyle = '#7C3AED';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 6);
+      ctx.fill();
+      ctx.fillStyle = '#A78BFA';
+      drawRoundedRect(ctx, -hw + 5, -hh + 5, pw - 10, ph - 10, 4);
+      ctx.fill();
+      break;
+    }
+    case 'medical_bed': {
+      ctx.fillStyle = '#FFFFFF';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 5);
+      ctx.fill();
+      ctx.fillStyle = '#14B8A6';
+      drawRoundedRect(ctx, -hw + 3, -hh + 12, pw - 6, ph - 15, 3);
+      ctx.fill();
+      ctx.fillStyle = '#E2E8F0';
+      drawRoundedRect(ctx, -hw + 5, -hh + 3, pw - 10, 7, 3);
+      ctx.fill();
+      break;
+    }
+    case 'pillar': {
+      ctx.fillStyle = '#475569';
+      drawRoundedRect(ctx, -hw + 1, -hh + 1, pw - 2, ph - 2, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#0F172A';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      break;
+    }
+    case 'indoor_plant':
+    default: {
+      drawPottedPlant(ctx, -6, -8, 0);
+      break;
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawOverworldRoomBlock(
   ctx: CanvasRenderingContext2D,
   r: CampusRoom,
@@ -655,6 +1145,7 @@ function drawZoomedRoomInterior(
   W: number,
   H: number,
   timeSec: number,
+  skipDefaultFurniture = false,
 ) {
   ctx.fillStyle = room.colorHex || '#F1F5F9';
   ctx.fillRect(0, 0, W, H);
@@ -704,36 +1195,42 @@ function drawZoomedRoomInterior(
     ctx.fillStyle = '#16A34A';
     ctx.fillRect(W / 2 - 90, 42, 160, 4);
 
-    const xs = [5.5, 13.75, 22];
-    const ys = [5.2, 10.2];
-    for (const gx of xs) {
-      for (const gy of ys) {
-        drawDeskWithMonitor(ctx, gx * TILE, gy * TILE, 4.5 * TILE, room.category === 'lab');
+    if (!skipDefaultFurniture) {
+      const xs = [5.5, 13.75, 22];
+      const ys = [5.2, 10.2];
+      for (const gx of xs) {
+        for (const gy of ys) {
+          drawDeskWithMonitor(ctx, gx * TILE, gy * TILE, 4.5 * TILE, room.category === 'lab');
+        }
       }
     }
   } else if (room.category === 'library') {
-    drawBookshelf(ctx, 4 * TILE, 3.4 * TILE, 6 * TILE);
-    drawBookshelf(ctx, 22 * TILE, 3.4 * TILE, 6 * TILE);
-    [7, 21.5].forEach((tx) => {
-      ctx.fillStyle = '#D97706';
-      drawRoundedRect(ctx, tx * TILE, 9.2 * TILE, 3.5 * TILE, 2.2 * TILE, 6);
-      ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      drawRoundedRect(ctx, tx * TILE + 12, 9.2 * TILE + 12, 24, 16, 3);
-      ctx.fill();
-    });
+    if (!skipDefaultFurniture) {
+      drawBookshelf(ctx, 4 * TILE, 3.4 * TILE, 6 * TILE);
+      drawBookshelf(ctx, 22 * TILE, 3.4 * TILE, 6 * TILE);
+      [7, 21.5].forEach((tx) => {
+        ctx.fillStyle = '#D97706';
+        drawRoundedRect(ctx, tx * TILE, 9.2 * TILE, 3.5 * TILE, 2.2 * TILE, 6);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        drawRoundedRect(ctx, tx * TILE + 12, 9.2 * TILE + 12, 24, 16, 3);
+        ctx.fill();
+      });
+    }
   } else if (room.category === 'canteen') {
-    ctx.fillStyle = '#9A3412';
-    drawRoundedRect(ctx, 4 * TILE, 4 * TILE, 24 * TILE, 1.8 * TILE, 6);
-    ctx.fill();
-    ctx.fillStyle = '#FED7AA';
-    drawRoundedRect(ctx, 4 * TILE + 8, 4 * TILE + 8, 24 * TILE - 16, 1.8 * TILE - 16, 4);
-    ctx.fill();
-    [6, 21.8].forEach((tx) => {
-      ctx.fillStyle = '#FDBA74';
-      drawRoundedRect(ctx, tx * TILE, 9.8 * TILE, 4.2 * TILE, 2 * TILE, 6);
+    if (!skipDefaultFurniture) {
+      ctx.fillStyle = '#9A3412';
+      drawRoundedRect(ctx, 4 * TILE, 4 * TILE, 24 * TILE, 1.8 * TILE, 6);
       ctx.fill();
-    });
+      ctx.fillStyle = '#FED7AA';
+      drawRoundedRect(ctx, 4 * TILE + 8, 4 * TILE + 8, 24 * TILE - 16, 1.8 * TILE - 16, 4);
+      ctx.fill();
+      [6, 21.8].forEach((tx) => {
+        ctx.fillStyle = '#FDBA74';
+        drawRoundedRect(ctx, tx * TILE, 9.8 * TILE, 4.2 * TILE, 2 * TILE, 6);
+        ctx.fill();
+      });
+    }
   } else if (room.category === 'court') {
     ctx.fillStyle = '#D97706';
     drawRoundedRect(ctx, 64, 96, W - 128, H - 160, 8);
@@ -762,7 +1259,7 @@ function drawZoomedRoomInterior(
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
     ctx.fillText('▼ FLOOR DOWN', 21 * TILE, 8.7 * TILE);
-  } else {
+  } else if (!skipDefaultFurniture) {
     drawBookshelf(ctx, 3 * TILE, 3 * TILE, 4 * TILE);
     drawDeskWithMonitor(ctx, 12.5 * TILE, 5.5 * TILE, 7 * TILE, true);
     drawPottedPlant(ctx, 27 * TILE, 3.5 * TILE, 0);
@@ -1359,9 +1856,16 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       nx: number,
       ny: number,
       rooms: CampusRoom[],
+      extraWalls: CampusWall[],
+      extraProps: CampusProp[],
     ): { x: number; y: number } => {
       const isDoorPocket = (tx: number, ty: number, r: CampusRoom) =>
         Math.hypot(tx - r.doorX, ty - r.doorY) < 0.7;
+
+      const extraBoxes: SolidRect[] = [
+        ...extraWalls.flatMap((w) => wallToSolidBoxes(w)),
+        ...extraProps.filter((p) => p.solid).map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h })),
+      ];
 
       let outX = nx;
       for (const r of rooms) {
@@ -1370,11 +1874,28 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           break;
         }
       }
+      if (outX !== px) {
+        for (const b of extraBoxes) {
+          if (pointHitsBox(outX, py, PLAYER_RADIUS * 0.85, b)) {
+            outX = px;
+            break;
+          }
+        }
+      }
+
       let outY = ny;
       for (const r of rooms) {
         if (!isDoorPocket(outX, outY, r) && pointHitsBox(outX, outY, PLAYER_RADIUS, r)) {
           outY = py;
           break;
+        }
+      }
+      if (outY !== py) {
+        for (const b of extraBoxes) {
+          if (pointHitsBox(outX, outY, PLAYER_RADIUS * 0.85, b)) {
+            outY = py;
+            break;
+          }
         }
       }
       return { x: outX, y: outY };
@@ -1386,8 +1907,15 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       nx: number,
       ny: number,
       room: CampusRoom,
+      extraWalls: CampusWall[],
+      extraProps: CampusProp[],
     ): { x: number; y: number } => {
-      const boxes = getInteriorColliders(room);
+      const hasCustomFurniture = extraProps.some((p) => p.category !== 'fire_safety');
+      const boxes: SolidRect[] = [
+        ...(hasCustomFurniture ? [] : getInteriorColliders(room)),
+        ...extraWalls.flatMap((w) => wallToSolidBoxes(w)),
+        ...extraProps.filter((p) => p.solid).map((p) => ({ x: p.x, y: p.y, w: p.w, h: p.h })),
+      ];
       const minX = 1.9;
       const maxX = building.gridWidth - 1.9;
       const minY = 3.1;
@@ -1416,6 +1944,10 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const st = stateRef.current;
       const timeSec = now / 1000;
       const floorRooms = st.building.rooms.filter((r) => r.floor === st.floor);
+      const overworldCustom = getOverworldCustomWallsAndProps(st.building, st.floor, floorRooms);
+      const interiorCustom = st.insideRoom
+        ? getRoomCustomWallsAndProps(st.building, st.insideRoom)
+        : { walls: [] as CampusWall[], props: [] as CampusProp[] };
       const activeProps = st.insideRoom ? getInteriorProps(st.insideRoom) : getOverworldProps(st.floor, floorRooms);
 
       // Handle Room Entry / Exit Teleport Positioning
@@ -1503,8 +2035,24 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           const rawY = Math.max(0.7, Math.min(st.building.gridHeight - 0.7, localPos.y + (dy / len) * mag * baseSpeed * dt));
 
           const resolved = st.insideRoom
-            ? resolveInteriorStep(localPos.x, localPos.y, rawX, rawY, st.insideRoom)
-            : resolveOverworldStep(localPos.x, localPos.y, rawX, rawY, floorRooms);
+            ? resolveInteriorStep(
+                localPos.x,
+                localPos.y,
+                rawX,
+                rawY,
+                st.insideRoom,
+                interiorCustom.walls,
+                interiorCustom.props,
+              )
+            : resolveOverworldStep(
+                localPos.x,
+                localPos.y,
+                rawX,
+                rawY,
+                floorRooms,
+                overworldCustom.walls,
+                overworldCustom.props,
+              );
 
           localPos.x = resolved.x;
           localPos.y = resolved.y;
@@ -1526,8 +2074,24 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
             const rawX = localPos.x + (tdx / dist) * baseSpeed * dt;
             const rawY = localPos.y + (tdy / dist) * baseSpeed * dt;
             const resolved = st.insideRoom
-              ? resolveInteriorStep(localPos.x, localPos.y, rawX, rawY, st.insideRoom)
-              : resolveOverworldStep(localPos.x, localPos.y, rawX, rawY, floorRooms);
+              ? resolveInteriorStep(
+                  localPos.x,
+                  localPos.y,
+                  rawX,
+                  rawY,
+                  st.insideRoom,
+                  interiorCustom.walls,
+                  interiorCustom.props,
+                )
+              : resolveOverworldStep(
+                  localPos.x,
+                  localPos.y,
+                  rawX,
+                  rawY,
+                  floorRooms,
+                  overworldCustom.walls,
+                  overworldCustom.props,
+                );
             if (Math.hypot(resolved.x - localPos.x, resolved.y - localPos.y) < 0.004) {
               walkTargetRef.current = null;
             } else {
@@ -1542,7 +2106,8 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         // Surface-aware stride footsteps SFX
         if (activeInputMoving && !sittingPropIdRef.current && now - lastStepSfxAt > 275) {
           lastStepSfxAt = now;
-          if (st.insideRoom?.category === 'court' || st.floor === 'RD') {
+          const floorObj = getBuildingFloors(st.building).find((f) => f.id === st.floor);
+          if (st.insideRoom?.category === 'court' || floorObj?.outdoor) {
             playCampusSfx('step_court');
           } else if (st.insideRoom?.category === 'library' || st.insideRoom?.category === 'lounge' || st.insideRoom?.category === 'lobby') {
             playCampusSfx('step_wood');
@@ -1568,7 +2133,7 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
               playCampusSfx('door_exit');
               callbacksRef.current.onExitRoom(out.x, out.y);
             } else if (st.insideRoom.category === 'stairs' || st.insideRoom.category === 'elevator') {
-              const order: FloorId[] = ['G', 'M', '2F', '3F', 'RD'];
+              const order = getBuildingFloors(st.building).map((f) => f.id);
               const idx = order.indexOf(st.floor);
               if (Math.hypot(localPos.x - 11, localPos.y - 8.5) < 1.6 && idx < order.length - 1) {
                 doorCooldownUntilRef.current = now + 1100;
@@ -1797,7 +2362,16 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
       const isWavingNow = now < waveUntilRef.current;
 
       if (st.insideRoom) {
-        drawZoomedRoomInterior(ctx, st.insideRoom, W, H, timeSec);
+        const hasCustomFurniture = interiorCustom.props.some((p) => p.category !== 'fire_safety');
+        drawZoomedRoomInterior(ctx, st.insideRoom, W, H, timeSec, hasCustomFurniture);
+
+        // Draw Admin/Co-Editor Custom Walls & Fire-Safety/Lab Fixtures inside Room
+        for (const w of interiorCustom.walls) {
+          drawCustomWallVisual(ctx, w);
+        }
+        for (const fixture of interiorCustom.props) {
+          drawCampusFixtureVisual(ctx, fixture);
+        }
 
         // Draw Interactive Interior Props
         for (const prop of activeProps) {
@@ -1835,15 +2409,16 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
         }
       } else {
         const snowy = st.timeWeather.weather === 'rainy' || st.timeWeather.weather === 'stormy';
-        if (st.floor === 'RD') {
-          ctx.fillStyle = '#CBD5E1';
+        const currentFloorCfg = getBuildingFloors(st.building).find((f) => f.id === st.floor);
+        if (currentFloorCfg?.outdoor || st.floor === 'RD') {
+          ctx.fillStyle = currentFloorCfg?.floorColor || '#CBD5E1';
           ctx.fillRect(0, 0, W, H);
-          ctx.fillStyle = '#E2E8F0';
+          ctx.fillStyle = 'rgba(255,255,255,0.28)';
           for (let px = 0; px < W; px += 48) {
             ctx.fillRect(px, 0, 1, H);
           }
         } else if (st.floor === 'G') {
-          ctx.fillStyle = snowy ? '#E0F2FE' : '#D4F1DC';
+          ctx.fillStyle = snowy ? '#E0F2FE' : currentFloorCfg?.floorColor || '#D4F1DC';
           ctx.fillRect(0, 0, W, H);
           ctx.fillStyle = '#EFE0B9';
           ctx.fillRect(TILE * 0.8, TILE * 8.2, W - TILE * 1.6, TILE * 4.6);
@@ -1861,9 +2436,9 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
           drawStreetLamp(ctx, 9.6 * TILE, 9.5 * TILE, st.timeWeather.phase !== 'morning');
           drawStreetLamp(ctx, 23 * TILE, 11.4 * TILE, st.timeWeather.phase !== 'morning');
         } else {
-          ctx.fillStyle = '#F5EAE0';
+          ctx.fillStyle = currentFloorCfg?.floorColor || '#F5EAE0';
           ctx.fillRect(0, 0, W, H);
-          ctx.fillStyle = '#E8D9CA';
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.05)';
           for (let py = 0; py < H; py += 16) {
             ctx.fillRect(0, py, W, 1);
             const offset = (py / 16) % 2 === 0 ? 0 : 28;
@@ -1883,6 +2458,14 @@ export const PixelCampusCanvas: React.FC<PixelCampusCanvasProps> = ({
             timeSec,
             st.timeWeather.phase === 'evening' || st.timeWeather.phase === 'night',
           );
+        }
+
+        // Draw Admin/Architect Custom Hallway Walls & Fire-Safety/Lab Fixtures
+        for (const w of overworldCustom.walls) {
+          drawCustomWallVisual(ctx, w);
+        }
+        for (const fixture of overworldCustom.props) {
+          drawCampusFixtureVisual(ctx, fixture);
         }
 
         // Draw Hallway / Courtyard Interactive Props

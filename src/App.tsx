@@ -5,6 +5,7 @@
 
 import React, { Component, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Box,
   ChevronDown,
   ChevronUp,
   Compass,
@@ -20,10 +21,12 @@ import {
   Minimize2,
   Moon,
   Navigation,
+  PencilRuler,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Sun,
+  UserCog,
   Users,
   Volume2,
   VolumeX,
@@ -32,7 +35,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { AdminStudio } from './components/AdminStudio';
+import { Campus3DCanvas } from './components/Campus3DCanvas';
+import { CharacterStudioModal } from './components/CharacterStudioModal';
 import { ChatHub } from './components/ChatHub';
+import { DesignStudioModal } from './components/DesignStudioModal';
 import { EntryGate } from './components/EntryGate';
 import { FreedomWall } from './components/FreedomWall';
 import { ModifiableJoystick } from './components/ModifiableJoystick';
@@ -55,13 +61,14 @@ import {
   unlockCampusAudio,
 } from './lib/soundEngine';
 import {
-  FLOOR_LABELS,
-  FLOOR_ORDER,
+  getBuildingFloors,
   type BuildingConfig,
   type CampusRoom,
   type ChaosState,
   type ChatMessage,
   type DayPhase,
+  type DesignAccessRequest,
+  type DesignSuggestion,
   type EmergencyState,
   type FloorId,
   type FreedomPost,
@@ -102,12 +109,13 @@ class AppErrorBoundary extends Component<
   }
 }
 
-type SideDrawerKind = 'chat' | 'freedom' | 'peers' | 'admin' | null;
+type SideDrawerKind = 'chat' | 'freedom' | 'peers' | 'designs' | 'avatar' | 'admin' | null;
 
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [muted, setMuted] = useState(() => isSfxMuted());
   const [hudVisible, setHudVisible] = useState(true);
+  const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [isAdminRoute, setIsAdminRoute] = useState(
     () => window.location.pathname.replace(/\/+$/, '') === '/admin',
   );
@@ -166,6 +174,8 @@ export default function App() {
   const [dmTarget, setDmTarget] = useState<{ id: string; name: string } | null>(null);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [freedomPosts, setFreedomPosts] = useState<FreedomPost[]>([]);
+  const [designRequests, setDesignRequests] = useState<DesignAccessRequest[]>([]);
+  const [designSuggestions, setDesignSuggestions] = useState<DesignSuggestion[]>([]);
   const [boardContextLabel, setBoardContextLabel] = useState<string | null>(null);
 
   const [joystickVec, setJoystickVec] = useState<JoystickVector | null>(null);
@@ -191,6 +201,17 @@ export default function App() {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setCampusToast(null), 2600);
   }, []);
+
+  const floors = useMemo(() => getBuildingFloors(building), [building]);
+
+  useEffect(() => {
+    if (!floors.some((f) => f.id === floor)) {
+      const fallback = floors[0]?.id || 'G';
+      setFloor(fallback);
+      setDockFloor(fallback);
+      setInsideRoom(null);
+    }
+  }, [floors, floor]);
 
   useEffect(() => {
     setDockFloor(floor);
@@ -348,6 +369,8 @@ export default function App() {
                 building: BuildingConfig;
                 chatHistory: ChatMessage[];
                 freedomWall?: FreedomPost[];
+                designRequests?: DesignAccessRequest[];
+                designSuggestions?: DesignSuggestion[];
                 timeWeather: { phase: DayPhase; weather: WeatherType; clockLabel?: string };
               };
               setPlayers(d.players);
@@ -356,6 +379,8 @@ export default function App() {
               setBuilding(d.building);
               setChatMessages(d.chatHistory);
               if (d.freedomWall) setFreedomPosts(d.freedomWall);
+              if (d.designRequests) setDesignRequests(d.designRequests);
+              if (d.designSuggestions) setDesignSuggestions(d.designSuggestions);
               setTimeWeather(d.timeWeather);
               break;
             }
@@ -437,6 +462,32 @@ export default function App() {
               setFreedomPosts((prev) => prev.filter((x) => x.id !== id));
               break;
             }
+            case 'design:requests_updated': {
+              const req = msg.data as DesignAccessRequest | DesignAccessRequest[];
+              if (Array.isArray(req)) {
+                setDesignRequests(req);
+              } else if (req && req.id) {
+                setDesignRequests((prev) =>
+                  prev.some((r) => r.id === req.id) ? prev.map((r) => (r.id === req.id ? req : r)) : [req, ...prev],
+                );
+                if (req.studentId === user.id && req.status === 'approved') {
+                  playCampusSfx('success');
+                  showToast('Your room design co-edit request was approved!');
+                }
+              }
+              break;
+            }
+            case 'design:suggestions_updated': {
+              const sug = msg.data as DesignSuggestion | DesignSuggestion[];
+              if (Array.isArray(sug)) {
+                setDesignSuggestions(sug);
+              } else if (sug && sug.id) {
+                setDesignSuggestions((prev) =>
+                  prev.some((s) => s.id === sug.id) ? prev.map((s) => (s.id === sug.id ? sug : s)) : [sug, ...prev],
+                );
+              }
+              break;
+            }
             case 'self:updated': {
               setUser(msg.data as UserAccount);
               playCampusSfx('coin');
@@ -478,6 +529,22 @@ export default function App() {
     return [];
   }, [building, floor, selfLive?.x, selfLive?.y, targetRoomId]);
 
+  const myApprovedRoomsCount = useMemo(() => {
+    if (!user?.id) return 0;
+    const ids = new Set<string>();
+    for (const req of designRequests) {
+      if (req.studentId === user.id && req.status === 'approved') {
+        for (const rid of req.approvedRoomIds) ids.add(rid);
+      }
+    }
+    return ids.size;
+  }, [designRequests, user?.id]);
+
+  const pendingRequestsCount = useMemo(
+    () => designRequests.filter((r) => r.status === 'pending').length,
+    [designRequests],
+  );
+
   const changeFloor = (nextFloor: FloorId) => {
     unlockCampusAudio();
     playCampusSfx('teleport');
@@ -511,8 +578,9 @@ export default function App() {
     const rm = building.rooms.find((r) => r.id === roomId);
     if (!rm) return;
     if (rm.category === 'stairs' || rm.category === 'elevator') {
-      const idx = FLOOR_ORDER.indexOf(floor);
-      const next = FLOOR_ORDER[(idx + 1) % FLOOR_ORDER.length];
+      const order = floors.map((f) => f.id);
+      const idx = order.indexOf(floor);
+      const next = order[(idx + 1) % order.length] || floor;
       changeFloor(next);
     } else if (rm.category === 'canteen') {
       playCampusSfx('canteen_snack');
@@ -582,7 +650,9 @@ export default function App() {
 
   const onStairsOrElevator = selfRoom?.category === 'stairs' || selfRoom?.category === 'elevator';
   const zoomDisplayPct = Math.round((cameraMode === 'overview' ? 1 : 3.2 * zoomScale) * 100);
-  const zoneLabel = insideRoom ? insideRoom.name : `${building.shortName} · ${FLOOR_LABELS[floor]}`;
+  const currentFloorLabel = floors.find((f) => f.id === floor)?.label || floor;
+  const zoneLabel = insideRoom ? insideRoom.name : `${building.shortName} · ${currentFloorLabel}`;
+  const floorOrderIds = floors.map((f) => f.id);
 
   return (
     <AppErrorBoundary>
@@ -590,52 +660,99 @@ export default function App() {
         ref={gameRootRef}
         className="relative h-dvh w-screen overflow-hidden bg-[#0B1324] text-slate-100 select-none"
       >
-        {/* Full-Viewport Edge-to-Edge Game Stage */}
+        {/* Full-Viewport Edge-to-Edge Game Stage (3D Diorama Default + 2D Toggle) */}
         <div className="absolute inset-0">
-          <PixelCampusCanvas
-            building={building}
-            floor={floor}
-            insideRoom={insideRoom}
-            selfId={user.id}
-            players={players}
-            occupancy={occupancy}
-            chaos={chaos}
-            emergency={emergency}
-            timeWeather={timeWeather}
-            routeSteps={routeSteps}
-            chatMessages={chatMessages}
-            onMove={(x, y, dir) => sendWs('player:move', { floor, x, y, dir })}
-            onEnterRoom={(rm) => {
-              setInsideRoom(rm);
-              sendWs('player:move', {
-                floor: rm.floor,
-                x: rm.x + rm.w / 2,
-                y: rm.y + rm.h / 2,
-                dir: 'up',
-              });
-            }}
-            onExitRoom={(ex, ey) => {
-              setInsideRoom(null);
-              sendWs('player:move', { floor, x: ex, y: ey, dir: 'down' });
-            }}
-            onFloorStep={changeFloor}
-            onCollectCoin={(dropId) => sendWs('chaos:collect_coin', { dropId })}
-            onRoomAction={handleRoomAction}
-            onBoardInteract={(title) => {
-              setBoardContextLabel(title);
-              setDrawer('freedom');
-            }}
-            onToast={showToast}
-            onNearbyPromptChange={setNearbyPrompt}
-            interactTriggerSeq={interactTriggerSeq}
-            emoteWaveSeq={emoteWaveSeq}
-            dpadDir={null}
-            joystickInput={joystickVec}
-            isFullscreen={true}
-            cameraMode={cameraMode}
-            zoomScale={zoomScale}
-            onZoomScaleChange={setZoomScale}
-          />
+          {viewMode === '3d' ? (
+            <Campus3DCanvas
+              building={building}
+              floor={floor}
+              insideRoom={insideRoom}
+              selfId={user.id}
+              players={players}
+              occupancy={occupancy}
+              chaos={chaos}
+              emergency={emergency}
+              timeWeather={timeWeather}
+              routeSteps={routeSteps}
+              chatMessages={chatMessages}
+              onMove={(x, y, dir) => sendWs('player:move', { floor, x, y, dir })}
+              onEnterRoom={(rm) => {
+                setInsideRoom(rm);
+                sendWs('player:move', {
+                  floor: rm.floor,
+                  x: rm.x + rm.w / 2,
+                  y: rm.y + rm.h / 2,
+                  dir: 'up',
+                });
+              }}
+              onExitRoom={(ex, ey) => {
+                setInsideRoom(null);
+                sendWs('player:move', { floor, x: ex, y: ey, dir: 'down' });
+              }}
+              onFloorStep={changeFloor}
+              onCollectCoin={(dropId) => sendWs('chaos:collect_coin', { dropId })}
+              onRoomAction={handleRoomAction}
+              onBoardInteract={(title) => {
+                setBoardContextLabel(title);
+                setDrawer('freedom');
+              }}
+              onToast={showToast}
+              onNearbyPromptChange={setNearbyPrompt}
+              interactTriggerSeq={interactTriggerSeq}
+              emoteWaveSeq={emoteWaveSeq}
+              dpadDir={null}
+              joystickInput={joystickVec}
+              isFullscreen={true}
+              cameraMode={cameraMode}
+              zoomScale={zoomScale}
+              onZoomScaleChange={setZoomScale}
+            />
+          ) : (
+            <PixelCampusCanvas
+              building={building}
+              floor={floor}
+              insideRoom={insideRoom}
+              selfId={user.id}
+              players={players}
+              occupancy={occupancy}
+              chaos={chaos}
+              emergency={emergency}
+              timeWeather={timeWeather}
+              routeSteps={routeSteps}
+              chatMessages={chatMessages}
+              onMove={(x, y, dir) => sendWs('player:move', { floor, x, y, dir })}
+              onEnterRoom={(rm) => {
+                setInsideRoom(rm);
+                sendWs('player:move', {
+                  floor: rm.floor,
+                  x: rm.x + rm.w / 2,
+                  y: rm.y + rm.h / 2,
+                  dir: 'up',
+                });
+              }}
+              onExitRoom={(ex, ey) => {
+                setInsideRoom(null);
+                sendWs('player:move', { floor, x: ex, y: ey, dir: 'down' });
+              }}
+              onFloorStep={changeFloor}
+              onCollectCoin={(dropId) => sendWs('chaos:collect_coin', { dropId })}
+              onRoomAction={handleRoomAction}
+              onBoardInteract={(title) => {
+                setBoardContextLabel(title);
+                setDrawer('freedom');
+              }}
+              onToast={showToast}
+              onNearbyPromptChange={setNearbyPrompt}
+              interactTriggerSeq={interactTriggerSeq}
+              emoteWaveSeq={emoteWaveSeq}
+              dpadDir={null}
+              joystickInput={joystickVec}
+              isFullscreen={true}
+              cameraMode={cameraMode}
+              zoomScale={zoomScale}
+              onZoomScaleChange={setZoomScale}
+            />
+          )}
 
           {/* Customizable Floating Touch Joystick (hidden cleanly when HUD is hidden) */}
           {hudVisible && (
@@ -655,7 +772,7 @@ export default function App() {
           <button
             type="button"
             onClick={toggleHudVisibility}
-            className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1.5 rounded-xl border border-white/20 bg-slate-950/65 px-3 py-2 text-xs font-bold text-white backdrop-blur-md shadow-lg hover:bg-slate-900 transition-opacity opacity-75 hover:opacity-100"
+            className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1.5 rounded-xl border border-white/20 bg-slate-950/85 px-3 py-2 text-xs font-bold text-white shadow-lg hover:bg-slate-900 transition-opacity opacity-85 hover:opacity-100"
             title="Show HUD & Buttons (H)"
           >
             <Eye className="h-4 w-4 text-amber-300" />
@@ -687,12 +804,12 @@ export default function App() {
                 </div>
               )}
               {campusToast && (
-                <div className="rounded-lg border border-amber-400/40 bg-slate-950/85 px-3.5 py-1.5 text-xs font-semibold text-amber-300 backdrop-blur-md shadow-lg">
+                <div className="rounded-lg border border-amber-400/40 bg-slate-950/92 px-3.5 py-1.5 text-xs font-semibold text-amber-300 shadow-lg">
                   {campusToast}
                 </div>
               )}
               {routeSteps.length > 0 && !insideRoom && (
-                <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-sky-400/30 bg-slate-950/80 px-3 py-1.5 text-xs text-sky-200 backdrop-blur-md shadow-lg">
+                <div className="pointer-events-auto flex items-center gap-2 rounded-lg border border-sky-400/30 bg-slate-950/90 px-3 py-1.5 text-xs text-sky-200 shadow-lg">
                   <Navigation className="h-3.5 w-3.5 text-sky-400 shrink-0" />
                   <span className="truncate max-w-[260px]">
                     {routeSteps.map((s) => s.instruction).join(' → ')}
@@ -710,7 +827,7 @@ export default function App() {
             </div>
 
             {/* TOP-RIGHT COMPACT CONTROLS (Hide HUD · Mute · Theme · Fullscreen · Exit) */}
-            <div className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/78 p-1.5 backdrop-blur-md shadow-lg">
+            <div className="fixed top-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/90 p-1.5 shadow-lg">
               <button
                 type="button"
                 onClick={toggleHudVisibility}
@@ -769,7 +886,7 @@ export default function App() {
             {/* Mobile Toast Banner */}
             {campusToast && (
               <div className="lg:hidden pointer-events-none fixed top-16 right-2.5 z-30 flex justify-end">
-                <div className="rounded-lg border border-amber-400/40 bg-slate-950/90 px-3 py-1.5 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur">
+                <div className="rounded-lg border border-amber-400/40 bg-slate-950/92 px-3 py-1.5 text-xs font-semibold text-amber-300 shadow-lg">
                   {campusToast}
                 </div>
               </div>
@@ -778,7 +895,7 @@ export default function App() {
             {/* RIGHT SIDE FLOATING HUD RAIL (Compact, centered cleanly between Top-Right & Bottom-Right) */}
             <aside
               aria-label="Social & Campus Drawers"
-              className="fixed right-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1.5 rounded-xl border border-white/15 bg-slate-950/80 p-1.5 backdrop-blur-md shadow-xl"
+              className="fixed right-2.5 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-1.5 rounded-xl border border-white/15 bg-slate-950/90 p-1.5 shadow-xl"
             >
               <button
                 type="button"
@@ -827,19 +944,57 @@ export default function App() {
                 <span className="tabular-nums">{players.length}</span>
               </button>
 
+              <button
+                type="button"
+                onClick={() => openDrawer('designs')}
+                className={`relative flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  drawer === 'designs'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-sky-200 hover:bg-white/15'
+                }`}
+                title="Campus Blueprints, Room Co-Edit & Suggestions"
+              >
+                <PencilRuler className="h-4 w-4" />
+                <span>Design</span>
+                {myApprovedRoomsCount > 0 && drawer !== 'designs' && (
+                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500 px-1 text-[9px] font-bold text-slate-950 tabular-nums">
+                    {myApprovedRoomsCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openDrawer('avatar')}
+                className={`flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  drawer === 'avatar'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-amber-200 hover:bg-white/15'
+                }`}
+                title="Customize 3D Character & Outfits"
+              >
+                <UserCog className="h-4 w-4" />
+                <span>Avatar</span>
+              </button>
+
               {user.role === 'admin' && (
                 <button
                   type="button"
                   onClick={() => openDrawer('admin')}
-                  className={`flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
+                  className={`relative flex min-h-[44px] min-w-[46px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10px] font-bold transition-all ${
                     drawer === 'admin'
                       ? 'bg-amber-500 text-slate-950 shadow'
                       : 'text-amber-300 hover:bg-white/15'
                   }`}
-                  title="Admin Place & Campus Studio"
+                  title="Admin Floor Plan Architect & Campus Studio"
                 >
                   <Shield className="h-4 w-4" />
                   <span>Admin</span>
+                  {pendingRequestsCount > 0 && drawer !== 'admin' && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[9px] font-bold text-slate-950 tabular-nums">
+                      {pendingRequestsCount}
+                    </span>
+                  )}
                 </button>
               )}
 
@@ -863,7 +1018,7 @@ export default function App() {
                 </button>
 
                 {showQuickEmotes && (
-                  <div className="absolute right-14 bottom-0 flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/92 p-2 backdrop-blur-md shadow-2xl min-w-[130px]">
+                  <div className="absolute right-14 bottom-0 flex flex-col gap-1 rounded-xl border border-white/15 bg-slate-950/95 p-2 shadow-2xl min-w-[130px]">
                     {['Hey!', "What's up?", "Let's study!", 'Follow me!', 'GG!'].map((phrase) => (
                       <button
                         key={phrase}
@@ -879,8 +1034,25 @@ export default function App() {
               </div>
             </aside>
 
-            {/* LOWER-RIGHT CAMERA ZOOM, WAVE & JOYSTICK CAPSULE (Zero overlap!) */}
-            <div className="fixed bottom-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/80 p-1 backdrop-blur-md shadow-xl">
+            {/* LOWER-RIGHT CAMERA ZOOM, 3D/2D TOGGLE, WAVE & JOYSTICK CAPSULE (Zero overlap!) */}
+            <div className="fixed bottom-2.5 right-2.5 z-30 flex items-center gap-1 rounded-xl border border-white/15 bg-slate-950/90 p-1 shadow-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  playCampusSfx('ui_click');
+                  setViewMode((v) => (v === '3d' ? '2d' : '3d'));
+                }}
+                className={`flex h-8 items-center gap-1 rounded-lg px-2 text-[10px] font-extrabold transition-colors ${
+                  viewMode === '3d'
+                    ? 'bg-indigo-500 text-white shadow'
+                    : 'bg-white/10 text-slate-200 hover:bg-white/20'
+                }`}
+                title="Switch 3D Diorama / 2D Blueprint View"
+              >
+                <Box className="h-3.5 w-3.5" />
+                <span>{viewMode === '3d' ? '3D' : '2D'}</span>
+              </button>
+              <div className="h-5 w-px bg-white/15 mx-0.5" />
               <button
                 type="button"
                 onClick={() => {
@@ -985,23 +1157,23 @@ export default function App() {
                 )}
 
                 {onStairsOrElevator && !insideRoom && (
-                  <div className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/85 p-1 backdrop-blur-md shadow-lg">
-                    {FLOOR_ORDER.indexOf(floor) < FLOOR_ORDER.length - 1 && (
+                  <div className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-950/92 p-1 shadow-lg">
+                    {floorOrderIds.indexOf(floor) >= 0 && floorOrderIds.indexOf(floor) < floorOrderIds.length - 1 && (
                       <button
                         type="button"
-                        onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1])}
+                        onClick={() => changeFloor(floorOrderIds[floorOrderIds.indexOf(floor) + 1])}
                         className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-slate-950"
                       >
-                        Up ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) + 1]})
+                        Up ({floorOrderIds[floorOrderIds.indexOf(floor) + 1]})
                       </button>
                     )}
-                    {FLOOR_ORDER.indexOf(floor) > 0 && (
+                    {floorOrderIds.indexOf(floor) > 0 && (
                       <button
                         type="button"
-                        onClick={() => changeFloor(FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1])}
+                        onClick={() => changeFloor(floorOrderIds[floorOrderIds.indexOf(floor) - 1])}
                         className="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold text-white"
                       >
-                        Down ({FLOOR_ORDER[FLOOR_ORDER.indexOf(floor) - 1]})
+                        Down ({floorOrderIds[floorOrderIds.indexOf(floor) - 1]})
                       </button>
                     )}
                   </div>
@@ -1009,30 +1181,30 @@ export default function App() {
               </div>
 
               {/* Slim Collapsible Floor & Room Quick-Teleport Strip */}
-              <div className="pointer-events-auto w-full rounded-xl border border-white/15 bg-slate-950/80 px-2 py-1.5 backdrop-blur-md shadow-2xl">
+              <div className="pointer-events-auto w-full rounded-xl border border-white/15 bg-slate-950/90 px-2 py-1.5 shadow-2xl">
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1 overflow-x-auto">
                     <Compass className="h-3.5 w-3.5 text-amber-400 shrink-0 mr-0.5" />
-                    {FLOOR_ORDER.map((f) => (
+                    {floors.map((fl) => (
                       <button
-                        key={f}
+                        key={fl.id}
                         type="button"
                         onClick={() => {
-                          if (floor !== f) {
-                            changeFloor(f);
+                          if (floor !== fl.id) {
+                            changeFloor(fl.id);
                           } else {
                             playCampusSfx('ui_click');
-                            setDockFloor(f);
+                            setDockFloor(fl.id);
                             setDockExpanded(true);
                           }
                         }}
                         className={`min-h-[28px] rounded-md px-2 py-0.5 text-[11px] font-bold shrink-0 transition-colors ${
-                          dockFloor === f
+                          dockFloor === fl.id
                             ? 'bg-amber-500 text-slate-950'
                             : 'text-slate-300 hover:bg-white/10'
                         }`}
                       >
-                        {f}
+                        {fl.id}
                       </button>
                     ))}
                   </div>
@@ -1101,11 +1273,11 @@ export default function App() {
           </>
         )}
 
-        {/* SLIDE-OVER RIGHT SIDE DRAWERS (Chat · Freedom Wall · Peers/Finder · Admin Studio) */}
+        {/* SLIDE-OVER RIGHT SIDE DRAWERS (Chat · Freedom Wall · Peers/Finder · Avatar · Admin Studio) */}
         {drawer && (
           <div
             onClick={() => openDrawer(drawer)}
-            className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[2px] flex justify-end p-2 sm:p-3"
+            className="fixed inset-0 z-40 bg-slate-950/55 flex justify-end p-2 sm:p-3"
           >
             <section
               onClick={(e) => e.stopPropagation()}
@@ -1113,8 +1285,8 @@ export default function App() {
               className={`h-full flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 shadow-2xl overflow-hidden ${
                 drawer === 'peers'
                   ? 'w-full sm:w-[390px]'
-                  : drawer === 'admin'
-                    ? 'w-full sm:w-[640px] lg:w-[880px]'
+                  : drawer === 'admin' || drawer === 'designs' || drawer === 'avatar'
+                    ? 'w-full sm:w-[700px] lg:w-[1000px]'
                     : 'w-full sm:w-[560px] lg:w-[760px]'
               }`}
             >
@@ -1126,6 +1298,8 @@ export default function App() {
                     <MessageSquareHeart className="h-4 w-4 text-[#0F2547] dark:text-amber-400" />
                   )}
                   {drawer === 'peers' && <Users className="h-4 w-4 text-[#0F2547] dark:text-amber-400" />}
+                  {drawer === 'designs' && <PencilRuler className="h-4 w-4 text-sky-600 dark:text-sky-400" />}
+                  {drawer === 'avatar' && <UserCog className="h-4 w-4 text-amber-500" />}
                   {drawer === 'admin' && <Shield className="h-4 w-4 text-amber-500" />}
                   <h2 className="text-sm font-bold truncate">
                     {drawer === 'chat'
@@ -1136,7 +1310,11 @@ export default function App() {
                           : 'HHCA Freedom Wall'
                         : drawer === 'peers'
                           ? `Classmates & Wayfinder (${players.length} Online)`
-                          : 'Admin Campus Studio'}
+                          : drawer === 'designs'
+                            ? 'Campus Blueprints, Room Co-Edit & Suggestions'
+                            : drawer === 'avatar'
+                              ? '3D Character Design Studio'
+                              : 'Admin Floor Plan Architect & Studio'}
                   </h2>
                 </div>
                 <button
@@ -1293,13 +1471,41 @@ export default function App() {
                   </div>
                 )}
 
+                {drawer === 'designs' && (
+                  <DesignStudioModal
+                    token={token}
+                    user={user}
+                    building={building}
+                    activeFloor={floor}
+                    requests={designRequests}
+                    suggestions={designSuggestions}
+                    onBuildingUpdated={setBuilding}
+                    onRequestsChange={setDesignRequests}
+                    onSuggestionsChange={setDesignSuggestions}
+                    onToast={showToast}
+                  />
+                )}
+
+                {drawer === 'avatar' && (
+                  <CharacterStudioModal
+                    token={token}
+                    user={user}
+                    onUserUpdated={setUser}
+                    onToast={showToast}
+                  />
+                )}
+
                 {drawer === 'admin' && user.role === 'admin' && (
                   <AdminStudio
                     token={token}
                     building={building}
                     chaos={chaos}
                     freedomPosts={freedomPosts}
+                    designRequests={designRequests}
+                    designSuggestions={designSuggestions}
                     onBuildingSaved={setBuilding}
+                    onRequestsChange={setDesignRequests}
+                    onSuggestionsChange={setDesignSuggestions}
                     onChaosAction={(action, extra) => sendWs('admin:abuse', { action, ...extra })}
                     onDeleteFreedomPost={(id) => void deleteFreedomPostAsAdmin(id)}
                   />

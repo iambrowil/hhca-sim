@@ -13,31 +13,40 @@ import {
   SHOP_CATALOG,
   getScheduleForGrade,
 } from './src/data/campusCatalog.ts';
-import type {
-  AttendanceRecord,
-  BuildingConfig,
-  ChaosState,
-  ChatMessage,
-  ClubItem,
-  CounselorBooking,
-  DayPhase,
-  EmergencyState,
-  FloorId,
-  FreedomNoteColor,
-  FreedomPost,
-  FreedomReactionKey,
-  GradeLevel,
-  HouseName,
-  LivePlayer,
-  LostFoundItem,
-  MoodCheckIn,
-  ReviewSession,
-  TextbookListing,
-  TownHallPost,
-  TradeSession,
-  UserAccount,
-  VoiceBroadcast,
-  WeatherType,
+import {
+  DEFAULT_FLOORS,
+  getBuildingFloors,
+  type AttendanceRecord,
+  type BuildingConfig,
+  type CampusProp,
+  type CampusWall,
+  type ChaosState,
+  type ChatMessage,
+  type ClubItem,
+  type CounselorBooking,
+  type DayPhase,
+  type DesignAccessRequest,
+  type DesignSuggestion,
+  type DesignSuggestionCategory,
+  type DesignSuggestionStatus,
+  type EmergencyState,
+  type FloorConfig,
+  type FloorId,
+  type FreedomNoteColor,
+  type FreedomPost,
+  type FreedomReactionKey,
+  type GradeLevel,
+  type HouseName,
+  type LivePlayer,
+  type LostFoundItem,
+  type MoodCheckIn,
+  type ReviewSession,
+  type TextbookListing,
+  type TownHallPost,
+  type TradeSession,
+  type UserAccount,
+  type VoiceBroadcast,
+  type WeatherType,
 } from './src/types/campus.ts';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -86,6 +95,8 @@ interface PersistedCampusState {
   chatHistory: ChatMessage[];
   privateMessages: ChatMessage[];
   freedomWall: FreedomPost[];
+  designRequests: DesignAccessRequest[];
+  designSuggestions: DesignSuggestion[];
   pushSubscriptions: Array<{ userId: string; subscription: webpush.PushSubscription }>;
 }
 
@@ -471,6 +482,38 @@ function createInitialState(): PersistedCampusState {
         createdAt: Date.now() - 900_000,
       },
     ],
+    designRequests: [
+      {
+        id: 'dreq_demo_1',
+        studentId: 'stu_ethan',
+        studentName: 'Ethan Reyes',
+        gradeLevel: 'Grade 9',
+        roomIds: ['3f_science'],
+        approvedRoomIds: [],
+        reason: 'Science Club wants to organize extra lab stations and add a second eye-wash unit.',
+        status: 'pending',
+        createdAt: Date.now() - 2_400_000,
+        updatedAt: Date.now() - 2_400_000,
+      },
+    ],
+    designSuggestions: [
+      {
+        id: 'dsug_demo_1',
+        authorId: 'stu_maya',
+        authorName: 'Maya Santos',
+        gradeLevel: 'Grade 12',
+        floorId: '3F',
+        roomId: '3f_science',
+        category: 'Fire Safety',
+        title: 'Add fire blanket & second extinguisher near fume hoods',
+        description: 'Would improve safety visibility on the east side of the 3rd Floor Science Lab.',
+        pinX: 28.5,
+        pinY: 4.5,
+        upvotes: ['stu_maya', 'stu_ethan'],
+        status: 'open',
+        createdAt: Date.now() - 3_600_000,
+      },
+    ],
     pushSubscriptions: [],
   };
 }
@@ -480,13 +523,25 @@ function loadState(): PersistedCampusState {
     if (fs.existsSync(DATA_FILE)) {
       const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf-8'));
       const base = createInitialState();
+      const loadedBuilding: BuildingConfig = {
+        ...base.building,
+        ...(raw.building || {}),
+        floors:
+          Array.isArray(raw.building?.floors) && raw.building.floors.length > 0
+            ? raw.building.floors
+            : base.building.floors || DEFAULT_FLOORS,
+        walls: Array.isArray(raw.building?.walls) ? raw.building.walls : base.building.walls || [],
+        props: Array.isArray(raw.building?.props) ? raw.building.props : base.building.props || [],
+      };
       return {
         ...base,
         ...raw,
-        building: raw.building || base.building,
+        building: loadedBuilding,
         users: { ...base.users, ...(raw.users || {}) },
         privateMessages: Array.isArray(raw.privateMessages) ? raw.privateMessages : [],
         freedomWall: Array.isArray(raw.freedomWall) ? raw.freedomWall : base.freedomWall,
+        designRequests: Array.isArray(raw.designRequests) ? raw.designRequests : base.designRequests,
+        designSuggestions: Array.isArray(raw.designSuggestions) ? raw.designSuggestions : base.designSuggestions,
       };
     }
   } catch (err) {
@@ -991,14 +1046,27 @@ async function startServer() {
   // Avatar, Shop, Crafting, Quests, Mini-Games, Dorms
   app.post('/api/avatar', requireAuth, (req: AuthedRequest, res) => {
     const av = req.body?.avatar || {};
+    const validHair = ['short', 'bob', 'spiky', 'ponytail', 'curly', 'wavy', 'twin_buns'];
+    const validEyes = ['classic', 'cheerful', 'cool', 'starry'];
+    const validOutfits = ['uniform', 'varsity', 'labcoat', 'hoodie'];
+
+    const nextHair = validHair.includes(av.hairStyle) ? av.hairStyle : req.user!.avatar.hairStyle;
+    const nextEyes = validEyes.includes(av.eyeStyle) ? av.eyeStyle : req.user!.avatar.eyeStyle || 'classic';
+    const nextOutfit = validOutfits.includes(av.outfitStyle)
+      ? av.outfitStyle
+      : req.user!.avatar.outfitStyle || 'uniform';
+
     req.user!.avatar = {
       skinTone: cleanText(av.skinTone || req.user!.avatar.skinTone, 16),
-      hairStyle: av.hairStyle || req.user!.avatar.hairStyle,
+      hairStyle: nextHair,
       hairColor: cleanText(av.hairColor || req.user!.avatar.hairColor, 16),
       uniformColor: cleanText(av.uniformColor || req.user!.avatar.uniformColor, 16),
-      hat: av.hat ?? req.user!.avatar.hat,
-      accessory: av.accessory ?? req.user!.avatar.accessory,
-      pet: av.pet ?? req.user!.avatar.pet,
+      eyeStyle: nextEyes,
+      outfitStyle: nextOutfit,
+      hat: av.hat === null ? null : cleanText(av.hat ?? req.user!.avatar.hat ?? '', 40) || null,
+      accessory:
+        av.accessory === null ? null : cleanText(av.accessory ?? req.user!.avatar.accessory ?? '', 40) || null,
+      pet: av.pet === null ? null : cleanText(av.pet ?? req.user!.avatar.pet ?? '', 40) || null,
     };
     const lp = livePlayers.get(req.user!.id);
     if (lp) {
@@ -1589,9 +1657,56 @@ async function startServer() {
   app.post('/api/admin/building', requireAuth, requireAdmin, (req, res) => {
     const next = req.body?.building as BuildingConfig | undefined;
     if (!next || !Array.isArray(next.rooms) || next.rooms.length === 0) {
-      res.status(400).json({ error: 'Valid building configuration required.' });
+      res.status(400).json({ error: 'Valid building configuration with at least 1 room is required.' });
       return;
     }
+
+    const rawFloors = Array.isArray(next.floors) && next.floors.length > 0 ? next.floors : getBuildingFloors(state.building);
+    const floors: FloorConfig[] = rawFloors.slice(0, 16).map((f, idx) => ({
+      id: cleanText(f.id, 12).toUpperCase().replace(/[^A-Z0-9_-]/g, '') || `F${idx + 1}`,
+      label: cleanText(f.label, 48) || `Floor ${idx + 1}`,
+      order: typeof f.order === 'number' ? f.order : idx,
+      outdoor: Boolean(f.outdoor),
+      floorColor: /^#[0-9a-fA-F]{6}$/.test(String(f.floorColor || '')) ? f.floorColor : undefined,
+    }));
+
+    const walls: CampusWall[] = Array.isArray(next.walls)
+      ? next.walls.slice(0, 250).map((w, idx) => ({
+          id: cleanText(w.id, 48) || `w_${idx}_${Date.now().toString(36)}`,
+          floor: cleanText(w.floor, 12) || floors[0].id,
+          roomId: w.roomId ? cleanText(w.roomId, 48) : undefined,
+          x1: Math.max(0, Math.min(32, Number(w.x1) || 0)),
+          y1: Math.max(0, Math.min(20, Number(w.y1) || 0)),
+          x2: Math.max(0, Math.min(32, Number(w.x2) || 0)),
+          y2: Math.max(0, Math.min(20, Number(w.y2) || 0)),
+          thickness: Math.max(0.2, Math.min(1.5, Number(w.thickness) || 0.45)),
+          style: (['concrete', 'glass', 'partition', 'safety_barrier'].includes(String(w.style))
+            ? w.style
+            : 'concrete') as CampusWall['style'],
+          hasDoor: Boolean(w.hasDoor),
+        }))
+      : state.building.walls || [];
+
+    const props: CampusProp[] = Array.isArray(next.props)
+      ? next.props.slice(0, 400).map((p, idx) => ({
+          id: cleanText(p.id, 48) || `p_${idx}_${Date.now().toString(36)}`,
+          floor: cleanText(p.floor, 12) || floors[0].id,
+          roomId: p.roomId ? cleanText(p.roomId, 48) : undefined,
+          category: (['fire_safety', 'laboratory', 'classroom', 'furniture'].includes(String(p.category))
+            ? p.category
+            : 'furniture') as CampusProp['category'],
+          type: cleanText(p.type, 40) as CampusProp['type'],
+          label: cleanText(p.label, 64) || 'Fixture',
+          x: Math.max(0, Math.min(31.5, Number(p.x) || 0)),
+          y: Math.max(0, Math.min(19.5, Number(p.y) || 0)),
+          w: Math.max(0.5, Math.min(10, Number(p.w) || 1)),
+          h: Math.max(0.5, Math.min(10, Number(p.h) || 1)),
+          rotation: ([0, 90, 180, 270].includes(Number(p.rotation)) ? Number(p.rotation) : 0) as 0 | 90 | 180 | 270,
+          solid: p.solid !== false,
+          colorHex: p.colorHex && /^#[0-9a-fA-F]{6}$/.test(p.colorHex) ? p.colorHex : undefined,
+        }))
+      : state.building.props || [];
+
     state.building = {
       schoolName: cleanText(next.schoolName, 100) || state.building.schoolName,
       shortName: cleanText(next.shortName, 16) || state.building.shortName,
@@ -1600,11 +1715,246 @@ async function startServer() {
       accentColor: /^#[0-9a-fA-F]{6}$/.test(next.accentColor) ? next.accentColor : state.building.accentColor,
       gridWidth: 32,
       gridHeight: 20,
-      rooms: next.rooms.slice(0, 80),
+      floors,
+      rooms: next.rooms.slice(0, 120),
+      walls,
+      props,
     };
     scheduleSave();
     broadcastWs('building:updated', state.building);
     res.json({ building: state.building });
+  });
+
+  // STUDENT & ADMIN DESIGN COLLABORATION (Access Requests, Co-Editing, Improvement Suggestions)
+  app.get('/api/designs/state', requireAuth, (req: AuthedRequest, res) => {
+    const isAdmin = req.user!.role === 'admin';
+    const requests = isAdmin
+      ? state.designRequests
+      : state.designRequests.filter((r) => r.studentId === req.user!.id);
+    res.json({
+      requests,
+      suggestions: state.designSuggestions,
+    });
+  });
+
+  app.post('/api/designs/requests', requireAuth, (req: AuthedRequest, res) => {
+    const rawIds = Array.isArray(req.body?.roomIds) ? req.body.roomIds : [];
+    const validRoomIds = rawIds
+      .map((id: unknown) => cleanText(id, 48))
+      .filter((id: string) => state.building.rooms.some((rm) => rm.id === id));
+    const reason = cleanText(req.body?.reason, 320);
+
+    if (validRoomIds.length === 0 || !reason) {
+      res.status(400).json({ error: 'Select at least one room and include a brief design purpose.' });
+      return;
+    }
+
+    const requestItem: DesignAccessRequest = {
+      id: `dreq_${crypto.randomBytes(4).toString('hex')}`,
+      studentId: req.user!.id,
+      studentName: req.user!.displayName,
+      gradeLevel: req.user!.gradeLevel,
+      roomIds: validRoomIds.slice(0, 12),
+      approvedRoomIds: [],
+      reason,
+      status: 'pending',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    state.designRequests.unshift(requestItem);
+    if (state.designRequests.length > 200) state.designRequests = state.designRequests.slice(0, 200);
+    scheduleSave();
+
+    broadcastWs('design:requests_updated', {
+      forAdmin: true,
+      request: requestItem,
+    }, (uid) => uid === req.user!.id || state.users[uid]?.role === 'admin');
+    res.status(201).json({ request: requestItem });
+  });
+
+  app.post('/api/designs/requests/:id/review', requireAuth, requireAdmin, (req, res) => {
+    const requestItem = state.designRequests.find((r) => r.id === req.params.id);
+    if (!requestItem) {
+      res.status(404).json({ error: 'Design access request not found.' });
+      return;
+    }
+    const status = req.body?.status === 'approved' ? 'approved' : 'declined';
+    const rawApproved = Array.isArray(req.body?.approvedRoomIds) ? req.body.approvedRoomIds : requestItem.roomIds;
+    const validApproved =
+      status === 'approved'
+        ? rawApproved
+            .map((id: unknown) => cleanText(id, 48))
+            .filter((id: string) => state.building.rooms.some((rm) => rm.id === id))
+        : [];
+    const adminNote = cleanText(req.body?.adminNote, 240);
+
+    requestItem.status = status;
+    requestItem.approvedRoomIds = validApproved;
+    if (adminNote) requestItem.adminNote = adminNote;
+    requestItem.updatedAt = Date.now();
+    scheduleSave();
+
+    broadcastWs('design:requests_updated', {
+      request: requestItem,
+    }, (uid) => uid === requestItem.studentId || state.users[uid]?.role === 'admin');
+    res.json({ request: requestItem });
+  });
+
+  app.post('/api/designs/coedit/:roomId', requireAuth, (req: AuthedRequest, res) => {
+    const roomId = cleanText(req.params.roomId, 48);
+    const room = state.building.rooms.find((r) => r.id === roomId);
+    if (!room) {
+      res.status(404).json({ error: 'Room not found.' });
+      return;
+    }
+
+    const isAdmin = req.user!.role === 'admin';
+    const hasCoEditAccess =
+      isAdmin ||
+      state.designRequests.some(
+        (r) => r.studentId === req.user!.id && r.status === 'approved' && r.approvedRoomIds.includes(roomId),
+      );
+    if (!hasCoEditAccess) {
+      res.status(403).json({ error: 'You do not have approved co-edit access for this room.' });
+      return;
+    }
+
+    const clampX = (v: number) => Math.max(room.x + 0.25, Math.min(room.x + room.w - 0.25, v));
+    const clampY = (v: number) => Math.max(room.y + 0.25, Math.min(room.y + room.h - 0.25, v));
+
+    const incomingWalls: CampusWall[] = Array.isArray(req.body?.walls)
+      ? req.body.walls.slice(0, 40).map((w: Record<string, unknown>, idx: number) => ({
+          id: cleanText(w.id, 48) || `cw_${roomId}_${idx}_${Date.now().toString(36)}`,
+          floor: room.floor,
+          roomId: room.id,
+          x1: clampX(Number(w.x1) || room.x + 1),
+          y1: clampY(Number(w.y1) || room.y + 1),
+          x2: clampX(Number(w.x2) || room.x + 2),
+          y2: clampY(Number(w.y2) || room.y + 1),
+          thickness: Math.max(0.25, Math.min(1, Number(w.thickness) || 0.45)),
+          style: (['concrete', 'glass', 'partition', 'safety_barrier'].includes(String(w.style))
+            ? w.style
+            : 'partition') as CampusWall['style'],
+          hasDoor: Boolean(w.hasDoor),
+        }))
+      : [];
+
+    const incomingProps: CampusProp[] = Array.isArray(req.body?.props)
+      ? req.body.props.slice(0, 60).map((p: Record<string, unknown>, idx: number) => {
+          const pw = Math.max(0.5, Math.min(room.w - 0.5, Number(p.w) || 1));
+          const ph = Math.max(0.5, Math.min(room.h - 0.5, Number(p.h) || 1));
+          const px = Math.max(room.x + 0.2, Math.min(room.x + room.w - pw - 0.2, Number(p.x) || room.x + 0.5));
+          const py = Math.max(room.y + 0.2, Math.min(room.y + room.h - ph - 0.2, Number(p.y) || room.y + 0.5));
+          return {
+            id: cleanText(p.id, 48) || `cp_${roomId}_${idx}_${Date.now().toString(36)}`,
+            floor: room.floor,
+            roomId: room.id,
+            category: (['fire_safety', 'laboratory', 'classroom', 'furniture'].includes(String(p.category))
+              ? p.category
+              : 'furniture') as CampusProp['category'],
+            type: cleanText(p.type, 40) as CampusProp['type'],
+            label: cleanText(p.label, 64) || 'Fixture',
+            x: px,
+            y: py,
+            w: pw,
+            h: ph,
+            rotation: ([0, 90, 180, 270].includes(Number(p.rotation)) ? Number(p.rotation) : 0) as 0 | 90 | 180 | 270,
+            solid: p.solid !== false,
+            colorHex: p.colorHex && /^#[0-9a-fA-F]{6}$/.test(String(p.colorHex)) ? String(p.colorHex) : undefined,
+          };
+        })
+      : [];
+
+    const isInsideRoomFootprint = (x: number, y: number) =>
+      x >= room.x && x <= room.x + room.w && y >= room.y && y <= room.y + room.h;
+
+    const existingWalls = (state.building.walls || []).filter(
+      (w) => w.roomId !== roomId && !(w.floor === room.floor && isInsideRoomFootprint(w.x1, w.y1) && isInsideRoomFootprint(w.x2, w.y2)),
+    );
+    const existingProps = (state.building.props || []).filter(
+      (p) => p.roomId !== roomId && !(p.floor === room.floor && isInsideRoomFootprint(p.x + p.w / 2, p.y + p.h / 2)),
+    );
+
+    state.building = {
+      ...state.building,
+      walls: [...existingWalls, ...incomingWalls],
+      props: [...existingProps, ...incomingProps],
+    };
+    scheduleSave();
+    broadcastWs('building:updated', state.building);
+    res.json({ building: state.building });
+  });
+
+  app.post('/api/designs/suggestions', requireAuth, (req: AuthedRequest, res) => {
+    const floorId = cleanText(req.body?.floorId, 12) || 'G';
+    const roomId = req.body?.roomId ? cleanText(req.body.roomId, 48) : undefined;
+    const category = (['Fire Safety', 'Laboratory', 'Accessibility', 'Classroom Layout', 'General'].includes(
+      String(req.body?.category),
+    )
+      ? req.body.category
+      : 'General') as DesignSuggestionCategory;
+    const title = cleanText(req.body?.title, 100);
+    const description = cleanText(req.body?.description, 400);
+    const pinX = req.body?.pinX !== undefined ? Math.max(0, Math.min(32, Number(req.body.pinX))) : undefined;
+    const pinY = req.body?.pinY !== undefined ? Math.max(0, Math.min(20, Number(req.body.pinY))) : undefined;
+
+    if (!title || !description) {
+      res.status(400).json({ error: 'Suggestion title and description are required.' });
+      return;
+    }
+
+    const suggestion: DesignSuggestion = {
+      id: `dsug_${crypto.randomBytes(4).toString('hex')}`,
+      authorId: req.user!.id,
+      authorName: req.user!.displayName,
+      gradeLevel: req.user!.gradeLevel,
+      floorId,
+      roomId,
+      category,
+      title,
+      description,
+      pinX,
+      pinY,
+      upvotes: [req.user!.id],
+      status: 'open',
+      createdAt: Date.now(),
+    };
+    state.designSuggestions.unshift(suggestion);
+    if (state.designSuggestions.length > 250) state.designSuggestions = state.designSuggestions.slice(0, 250);
+    scheduleSave();
+    broadcastWs('design:suggestions_updated', state.designSuggestions);
+    res.status(201).json({ suggestion, suggestions: state.designSuggestions });
+  });
+
+  app.post('/api/designs/suggestions/:id/upvote', requireAuth, (req: AuthedRequest, res) => {
+    const item = state.designSuggestions.find((s) => s.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Suggestion not found.' });
+      return;
+    }
+    const idx = item.upvotes.indexOf(req.user!.id);
+    if (idx === -1) item.upvotes.push(req.user!.id);
+    else item.upvotes.splice(idx, 1);
+    scheduleSave();
+    broadcastWs('design:suggestions_updated', state.designSuggestions);
+    res.json({ suggestion: item, suggestions: state.designSuggestions });
+  });
+
+  app.post('/api/designs/suggestions/:id/status', requireAuth, requireAdmin, (req, res) => {
+    const item = state.designSuggestions.find((s) => s.id === req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'Suggestion not found.' });
+      return;
+    }
+    const status = (['open', 'planned', 'implemented', 'declined'].includes(String(req.body?.status))
+      ? req.body.status
+      : item.status) as DesignSuggestionStatus;
+    const adminReply = cleanText(req.body?.adminReply, 240);
+    item.status = status;
+    if (adminReply) item.adminReply = adminReply;
+    scheduleSave();
+    broadcastWs('design:suggestions_updated', state.designSuggestions);
+    res.json({ suggestion: item, suggestions: state.designSuggestions });
   });
 
   app.post('/api/admin/emergency', requireAuth, requireAdmin, async (req, res) => {
@@ -1892,6 +2242,11 @@ async function startServer() {
           building: state.building,
           chatHistory: [...state.chatHistory.slice(-60), ...userDms],
           freedomWall: state.freedomWall.slice(0, 80),
+          designRequests:
+            user.role === 'admin'
+              ? state.designRequests
+              : state.designRequests.filter((r) => r.studentId === user.id),
+          designSuggestions: state.designSuggestions,
           timeWeather: computeTimeAndWeather(),
         },
       }),
@@ -1910,7 +2265,8 @@ async function startServer() {
           case 'player:move': {
             if (p.frozen) return;
             const d = msg.data || {};
-            const floor = (['G', 'M', '2F', '3F', 'RD'].includes(String(d.floor)) ? d.floor : p.floor) as FloorId;
+            const validFloorIds = getBuildingFloors(state.building).map((f) => f.id);
+            const floor = (validFloorIds.includes(String(d.floor)) ? String(d.floor) : p.floor) as FloorId;
             const x = Math.max(0.5, Math.min(31.5, Number(d.x) || p.x));
             const y = Math.max(0.5, Math.min(19.5, Number(d.y) || p.y));
             const dir = (['up', 'down', 'left', 'right'].includes(String(d.dir)) ? d.dir : p.dir) as LivePlayer['dir'];
@@ -2030,7 +2386,7 @@ async function startServer() {
               broadcastWs('players:sync', Array.from(livePlayers.values()));
             }
             if (action === 'coin_rain') {
-              const floors: FloorId[] = ['G', 'M', '2F', '3F', 'RD'];
+              const floors = getBuildingFloors(state.building).map((f) => f.id);
               for (let i = 0; i < 18; i++) {
                 chaosState.coinDrops.push({
                   id: `drop_${crypto.randomBytes(3).toString('hex')}`,

@@ -1,14 +1,92 @@
-export type FloorId = 'G' | 'M' | '2F' | '3F' | 'RD';
+export type FloorId = string;
 
 export const FLOOR_ORDER: FloorId[] = ['G', 'M', '2F', '3F', 'RD'];
 
-export const FLOOR_LABELS: Record<FloorId, string> = {
+export const FLOOR_LABELS: Record<string, string> = {
   G: 'Ground Floor',
   M: 'Mezzanine',
   '2F': '2nd Floor',
   '3F': '3rd Floor',
   RD: 'Roofdeck Court',
 };
+
+export interface FloorConfig {
+  id: FloorId;
+  label: string;
+  order: number;
+  outdoor?: boolean;
+  floorColor?: string;
+}
+
+export type WallStyle = 'concrete' | 'glass' | 'partition' | 'safety_barrier';
+
+export interface CampusWall {
+  id: string;
+  floor: FloorId;
+  roomId?: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  thickness?: number;
+  style: WallStyle;
+  hasDoor?: boolean;
+}
+
+export type PropCategory = 'fire_safety' | 'laboratory' | 'classroom' | 'furniture';
+
+export type CampusPropType =
+  | 'fire_extinguisher'
+  | 'fire_alarm'
+  | 'fire_hose'
+  | 'emergency_exit'
+  | 'sprinkler_panel'
+  | 'first_aid'
+  | 'lab_bench'
+  | 'fume_hood'
+  | 'microscope_desk'
+  | 'safety_shower'
+  | 'robotics_table'
+  | 'chem_cabinet'
+  | 'pc_station'
+  | 'student_desk'
+  | 'teacher_desk'
+  | 'whiteboard'
+  | 'bookshelf'
+  | 'reading_table'
+  | 'locker_bank'
+  | 'lounge_sofa'
+  | 'medical_bed'
+  | 'pillar'
+  | 'indoor_plant';
+
+export interface CampusProp {
+  id: string;
+  floor: FloorId;
+  roomId?: string;
+  category: PropCategory;
+  type: CampusPropType;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: 0 | 90 | 180 | 270;
+  solid: boolean;
+  colorHex?: string;
+}
+
+export interface PropCatalogItem {
+  type: CampusPropType;
+  category: PropCategory;
+  label: string;
+  shortLabel: string;
+  defaultW: number;
+  defaultH: number;
+  colorHex: string;
+  solid: boolean;
+  description: string;
+}
 
 export type GradeLevel =
   | 'Kinder'
@@ -84,14 +162,95 @@ export interface BuildingConfig {
   accentColor: string;
   gridWidth: number;
   gridHeight: number;
+  floors?: FloorConfig[];
   rooms: CampusRoom[];
+  walls?: CampusWall[];
+  props?: CampusProp[];
 }
+
+export const DEFAULT_FLOORS: FloorConfig[] = [
+  { id: 'G', label: 'Ground Floor', order: 0, outdoor: false, floorColor: '#D4F1DC' },
+  { id: 'M', label: 'Mezzanine', order: 1, outdoor: false, floorColor: '#F5EAE0' },
+  { id: '2F', label: '2nd Floor', order: 2, outdoor: false, floorColor: '#F5EAE0' },
+  { id: '3F', label: '3rd Floor', order: 3, outdoor: false, floorColor: '#F5EAE0' },
+  { id: 'RD', label: 'Roofdeck Court', order: 4, outdoor: true, floorColor: '#CBD5E1' },
+];
+
+export function getBuildingFloors(building?: BuildingConfig | null): FloorConfig[] {
+  const base =
+    building?.floors && building.floors.length > 0
+      ? [...building.floors].sort((a, b) => a.order - b.order)
+      : [...DEFAULT_FLOORS];
+  const seen = new Set(base.map((f) => f.id));
+  if (building?.rooms) {
+    for (const r of building.rooms) {
+      if (!seen.has(r.floor)) {
+        seen.add(r.floor);
+        base.push({
+          id: r.floor,
+          label: FLOOR_LABELS[r.floor] || `Floor ${r.floor}`,
+          order: base.length,
+        });
+      }
+    }
+  }
+  return base;
+}
+
+export type DesignRequestStatus = 'pending' | 'approved' | 'declined';
+
+export interface DesignAccessRequest {
+  id: string;
+  studentId: string;
+  studentName: string;
+  gradeLevel: GradeLevel;
+  roomIds: string[];
+  approvedRoomIds: string[];
+  reason: string;
+  status: DesignRequestStatus;
+  adminNote?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type DesignSuggestionCategory =
+  | 'Fire Safety'
+  | 'Laboratory'
+  | 'Accessibility'
+  | 'Classroom Layout'
+  | 'General';
+
+export type DesignSuggestionStatus = 'open' | 'planned' | 'implemented' | 'declined';
+
+export interface DesignSuggestion {
+  id: string;
+  authorId: string;
+  authorName: string;
+  gradeLevel: GradeLevel;
+  floorId: FloorId;
+  roomId?: string;
+  category: DesignSuggestionCategory;
+  title: string;
+  description: string;
+  pinX?: number;
+  pinY?: number;
+  upvotes: string[];
+  status: DesignSuggestionStatus;
+  adminReply?: string;
+  createdAt: number;
+}
+
+export type AvatarHairStyle = 'short' | 'bob' | 'spiky' | 'ponytail' | 'curly' | 'wavy' | 'twin_buns';
+export type AvatarEyeStyle = 'classic' | 'cheerful' | 'cool' | 'starry';
+export type AvatarOutfitStyle = 'uniform' | 'varsity' | 'labcoat' | 'hoodie';
 
 export interface AvatarConfig {
   skinTone: string;
-  hairStyle: 'short' | 'bob' | 'spiky' | 'ponytail' | 'curly';
+  hairStyle: AvatarHairStyle;
   hairColor: string;
   uniformColor: string;
+  eyeStyle?: AvatarEyeStyle;
+  outfitStyle?: AvatarOutfitStyle;
   hat: string | null;
   accessory: string | null;
   pet: string | null;

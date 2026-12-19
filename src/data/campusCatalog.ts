@@ -1,4 +1,41 @@
-import type { BuildingConfig, GradeLevel, ScheduleSlot, ShopCatalogItem } from '../types/campus';
+import {
+  DEFAULT_FLOORS,
+  type BuildingConfig,
+  type GradeLevel,
+  type PropCatalogItem,
+  type ScheduleSlot,
+  type ShopCatalogItem,
+} from '../types/campus';
+
+export const FLOOR_PLAN_PROP_CATALOG: PropCatalogItem[] = [
+  // Fire Safety & Emergency
+  { type: 'fire_extinguisher', category: 'fire_safety', label: 'Fire Extinguisher', shortLabel: 'Extinguisher', defaultW: 1, defaultH: 1, colorHex: '#DC2626', solid: true, description: 'ABC dry chemical wall/stand extinguisher.' },
+  { type: 'fire_alarm', category: 'fire_safety', label: 'Fire Alarm Pull Station', shortLabel: 'Alarm Pull', defaultW: 1, defaultH: 1, colorHex: '#EF4444', solid: true, description: 'Manual emergency pull station & strobe.' },
+  { type: 'fire_hose', category: 'fire_safety', label: 'Fire Hose Cabinet', shortLabel: 'Hose Reel', defaultW: 1.5, defaultH: 1, colorHex: '#B91C1C', solid: true, description: 'Pressurized red hose cabinet.' },
+  { type: 'emergency_exit', category: 'fire_safety', label: 'Emergency Exit Gate', shortLabel: 'Exit Sign', defaultW: 2, defaultH: 1, colorHex: '#16A34A', solid: false, description: 'Illuminated green evacuation doorway marker.' },
+  { type: 'sprinkler_panel', category: 'fire_safety', label: 'Fire Control & Sprinkler Panel', shortLabel: 'Control Panel', defaultW: 1.5, defaultH: 1, colorHex: '#EA580C', solid: true, description: 'Zone fire alarm & sprinkler riser panel.' },
+  { type: 'first_aid', category: 'fire_safety', label: 'First Aid & AED Station', shortLabel: 'First Aid / AED', defaultW: 1.5, defaultH: 1, colorHex: '#E11D48', solid: true, description: 'Trauma kit and automated defibrillator.' },
+  // Laboratories & STEM
+  { type: 'lab_bench', category: 'laboratory', label: 'Chemistry Lab Island', shortLabel: 'Lab Bench', defaultW: 3, defaultH: 1.5, colorHex: '#0F172A', solid: true, description: 'Chemical-resistant island with reagent rack.' },
+  { type: 'fume_hood', category: 'laboratory', label: 'Ventilated Fume Hood', shortLabel: 'Fume Hood', defaultW: 2.5, defaultH: 1.5, colorHex: '#0891B2', solid: true, description: 'Glass-sash exhaust hood for chemistry labs.' },
+  { type: 'microscope_desk', category: 'laboratory', label: 'Microscope Bio Station', shortLabel: 'Microscope', defaultW: 2, defaultH: 1.5, colorHex: '#0284C7', solid: true, description: 'Biology optical microscope & slide bench.' },
+  { type: 'safety_shower', category: 'laboratory', label: 'Lab Safety Shower & Eyewash', shortLabel: 'Safety Shower', defaultW: 1.5, defaultH: 1.5, colorHex: '#15803D', solid: true, description: 'ANSI emergency drench shower & eyewash.' },
+  { type: 'robotics_table', category: 'laboratory', label: 'Robotics & Maker Workbench', shortLabel: 'Robotics Bench', defaultW: 3, defaultH: 1.5, colorHex: '#2563EB', solid: true, description: 'Soldering & 3D fabrication workbench.' },
+  { type: 'chem_cabinet', category: 'laboratory', label: 'Flammable / Chemical Cabinet', shortLabel: 'Chem Storage', defaultW: 2, defaultH: 1, colorHex: '#CA8A04', solid: true, description: 'Vented yellow hazardous storage cabinet.' },
+  { type: 'pc_station', category: 'laboratory', label: 'Dual-Monitor ICT Desk', shortLabel: 'ICT PC Desk', defaultW: 2, defaultH: 1.5, colorHex: '#334155', solid: true, description: 'Computer science & coding workstation.' },
+  // Classrooms & Study
+  { type: 'student_desk', category: 'classroom', label: 'Student Desk Row', shortLabel: 'Student Desk', defaultW: 2.5, defaultH: 1.5, colorHex: '#D97706', solid: true, description: 'Classroom desk cluster with chairs.' },
+  { type: 'teacher_desk', category: 'classroom', label: 'Instructor Podium & Desk', shortLabel: 'Teacher Desk', defaultW: 2.5, defaultH: 1.5, colorHex: '#78350F', solid: true, description: 'Front classroom podium & desk.' },
+  { type: 'whiteboard', category: 'classroom', label: 'Smart Whiteboard Wall', shortLabel: 'Whiteboard', defaultW: 3, defaultH: 0.8, colorHex: '#F8FAFC', solid: true, description: 'Interactive presentation board.' },
+  { type: 'bookshelf', category: 'classroom', label: 'Library Bookshelf', shortLabel: 'Bookshelf', defaultW: 3, defaultH: 1, colorHex: '#92400E', solid: true, description: 'Double-shelf reference bookcase.' },
+  { type: 'reading_table', category: 'classroom', label: 'Group Study Table', shortLabel: 'Study Table', defaultW: 3, defaultH: 2, colorHex: '#B45309', solid: true, description: 'Collaborative K–12 reading table.' },
+  // Furniture & Campus Utilities
+  { type: 'locker_bank', category: 'furniture', label: 'Student Locker Bank', shortLabel: 'Lockers', defaultW: 3, defaultH: 1, colorHex: '#1E3A8A', solid: true, description: 'Hallway metal locker row.' },
+  { type: 'lounge_sofa', category: 'furniture', label: 'Atrium Lounge Sofa', shortLabel: 'Sofa', defaultW: 2.5, defaultH: 1.5, colorHex: '#0F2547', solid: true, description: 'Cushioned student lounge seating.' },
+  { type: 'medical_bed', category: 'furniture', label: 'Clinic Recovery Bed', shortLabel: 'Clinic Bed', defaultW: 2, defaultH: 3, colorHex: '#0D9488', solid: true, description: 'Curtained nurse recovery cot.' },
+  { type: 'pillar', category: 'furniture', label: 'Structural Column / Pillar', shortLabel: 'Pillar', defaultW: 1, defaultH: 1, colorHex: '#64748B', solid: true, description: 'Reinforced architectural support column.' },
+  { type: 'indoor_plant', category: 'furniture', label: 'Potted Planter', shortLabel: 'Planter', defaultW: 1, defaultH: 1, colorHex: '#16A34A', solid: true, description: 'Indoor greenery accent planter.' },
+];
 
 export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
   schoolName: 'HHCA — Holy Heart Christian Academy',
@@ -8,6 +45,7 @@ export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
   accentColor: '#D97706',
   gridWidth: 32,
   gridHeight: 20,
+  floors: DEFAULT_FLOORS,
   rooms: [
     // GROUND FLOOR (G)
     {
@@ -446,6 +484,29 @@ export const DEFAULT_BUILDING_CONFIG: BuildingConfig = {
       doorX: 29,
       doorY: 13,
     },
+  ],
+  walls: [
+    { id: 'w_g_guide', floor: 'G', x1: 11, y1: 10.5, x2: 15, y2: 10.5, thickness: 0.45, style: 'safety_barrier', hasDoor: false },
+    { id: 'w_3f_lab_div', floor: '3F', roomId: '3f_science', x1: 27, y1: 1.5, x2: 27, y2: 5.5, thickness: 0.45, style: 'glass', hasDoor: true },
+  ],
+  props: [
+    // Ground Floor Fire Safety & Lobby Fixtures
+    { id: 'p_g_ext_1', floor: 'G', category: 'fire_safety', type: 'fire_extinguisher', label: 'Lobby Fire Extinguisher', x: 11.2, y: 12.2, w: 1, h: 1, rotation: 0, solid: true },
+    { id: 'p_g_alm_1', floor: 'G', category: 'fire_safety', type: 'fire_alarm', label: 'Main Hall Fire Alarm', x: 23.2, y: 13.2, w: 1, h: 1, rotation: 0, solid: true },
+    { id: 'p_g_exit_1', floor: 'G', category: 'fire_safety', type: 'emergency_exit', label: 'Courtyard Fire Exit', x: 15.5, y: 18.2, w: 2, h: 1, rotation: 0, solid: false },
+    { id: 'p_g_aed_1', floor: 'G', roomId: 'g_clinic', category: 'fire_safety', type: 'first_aid', label: 'Clinic AED & Trauma Kit', x: 11.2, y: 2.2, w: 1.5, h: 1, rotation: 0, solid: true },
+    { id: 'p_g_bed_1', floor: 'G', roomId: 'g_clinic', category: 'furniture', type: 'medical_bed', label: 'Clinic Recovery Bed', x: 14.5, y: 3.0, w: 2, h: 3, rotation: 0, solid: true },
+    // 2nd Floor Safety
+    { id: 'p_2f_hose', floor: '2F', category: 'fire_safety', type: 'fire_hose', label: '2F Fire Hose Cabinet', x: 22.2, y: 13.5, w: 1.5, h: 1, rotation: 0, solid: true },
+    // 3rd Floor Science & Robotics Lab Equipment + Lab Safety
+    { id: 'p_3f_ext', floor: '3F', category: 'fire_safety', type: 'fire_extinguisher', label: '3F Lab Corridor Extinguisher', x: 22.2, y: 13.2, w: 1, h: 1, rotation: 0, solid: true },
+    { id: 'p_3f_hood', floor: '3F', roomId: '3f_science', category: 'laboratory', type: 'fume_hood', label: 'Chem Fume Hood A', x: 23.8, y: 2.0, w: 2.5, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_shower', floor: '3F', roomId: '3f_science', category: 'laboratory', type: 'safety_shower', label: 'Emergency Safety Shower', x: 29.0, y: 2.0, w: 1.5, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_bench', floor: '3F', roomId: '3f_science', category: 'laboratory', type: 'lab_bench', label: 'Chemistry Island 1', x: 24.5, y: 5.2, w: 3, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_micro', floor: '3F', roomId: '3f_science', category: 'laboratory', type: 'microscope_desk', label: 'Biology Microscope Station', x: 28.2, y: 5.2, w: 2, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_robo', floor: '3F', roomId: '3f_computer', category: 'laboratory', type: 'robotics_table', label: 'Robotics Maker Table', x: 3.0, y: 15.0, w: 3, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_pc1', floor: '3F', roomId: '3f_computer', category: 'laboratory', type: 'pc_station', label: 'ICT Coding Station A', x: 8.5, y: 15.0, w: 2, h: 1.5, rotation: 0, solid: true },
+    { id: 'p_3f_pc2', floor: '3F', roomId: '3f_computer', category: 'laboratory', type: 'pc_station', label: 'ICT Coding Station B', x: 11.5, y: 15.0, w: 2, h: 1.5, rotation: 0, solid: true },
   ],
 };
 

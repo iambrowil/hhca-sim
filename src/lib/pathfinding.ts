@@ -1,4 +1,9 @@
-import { FLOOR_ORDER, type BuildingConfig, type CampusRoom, type FloorId } from '../types/campus';
+import {
+  getBuildingFloors,
+  type BuildingConfig,
+  type CampusRoom,
+  type FloorId,
+} from '../types/campus';
 
 export interface WaypointStep {
   floor: FloorId;
@@ -10,9 +15,9 @@ function buildWalkableGrid(building: BuildingConfig, floor: FloorId): boolean[][
   const w = building.gridWidth;
   const h = building.gridHeight;
   const grid: boolean[][] = Array.from({ length: h }, () => Array(w).fill(true));
+  const floorRooms = building.rooms.filter((r) => r.floor === floor);
 
-  for (const r of building.rooms) {
-    if (r.floor !== floor) continue;
+  for (const r of floorRooms) {
     // Mark room perimeter walls as blocked except door tile and open lobby/court/stairs/elevator interiors
     for (let gy = Math.max(0, r.y); gy < Math.min(h, r.y + r.h); gy++) {
       for (let gx = Math.max(0, r.x); gx < Math.min(w, r.x + r.w); gx++) {
@@ -31,6 +36,44 @@ function buildWalkableGrid(building: BuildingConfig, floor: FloorId): boolean[][
     if (dx + 1 < w) grid[dy][dx + 1] = true;
     if (dx - 1 >= 0) grid[dy][dx - 1] = true;
   }
+
+  // Block custom overworld walls (respecting center doorway gap when hasDoor is true)
+  for (const wall of building.walls || []) {
+    if (wall.floor !== floor || wall.roomId) continue;
+    const midX = (wall.x1 + wall.x2) / 2;
+    const midY = (wall.y1 + wall.y2) / 2;
+    const insideRoom = floorRooms.some(
+      (r) => midX > r.x + 0.1 && midX < r.x + r.w - 0.1 && midY > r.y + 0.1 && midY < r.y + r.h - 0.1,
+    );
+    if (insideRoom) continue;
+
+    const len = Math.hypot(wall.x2 - wall.x1, wall.y2 - wall.y1);
+    const steps = Math.max(2, Math.ceil(len * 2));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      if (wall.hasDoor && len >= 2 && t > 0.36 && t < 0.64) continue;
+      const gx = Math.max(0, Math.min(w - 1, Math.floor(wall.x1 + (wall.x2 - wall.x1) * t)));
+      const gy = Math.max(0, Math.min(h - 1, Math.floor(wall.y1 + (wall.y2 - wall.y1) * t)));
+      grid[gy][gx] = false;
+    }
+  }
+
+  // Block solid custom overworld props
+  for (const prop of building.props || []) {
+    if (prop.floor !== floor || !prop.solid || prop.roomId) continue;
+    const midX = prop.x + prop.w / 2;
+    const midY = prop.y + prop.h / 2;
+    const insideRoom = floorRooms.some(
+      (r) => midX > r.x + 0.1 && midX < r.x + r.w - 0.1 && midY > r.y + 0.1 && midY < r.y + r.h - 0.1,
+    );
+    if (insideRoom) continue;
+    for (let gy = Math.max(0, Math.floor(prop.y)); gy < Math.min(h, Math.ceil(prop.y + prop.h)); gy++) {
+      for (let gx = Math.max(0, Math.floor(prop.x)); gx < Math.min(w, Math.ceil(prop.x + prop.w)); gx++) {
+        grid[gy][gx] = false;
+      }
+    }
+  }
+
   return grid;
 }
 
@@ -134,8 +177,9 @@ export function computeCampusRoute(
     ? { x: stairsOnTo.x + stairsOnTo.w / 2, y: stairsOnTo.y + stairsOnTo.h / 2 }
     : { x: 25, y: 15 };
 
-  const fromIdx = FLOOR_ORDER.indexOf(fromFloor);
-  const toIdx = FLOOR_ORDER.indexOf(targetRoom.floor);
+  const floorIds = getBuildingFloors(building).map((f) => f.id);
+  const fromIdx = floorIds.indexOf(fromFloor);
+  const toIdx = floorIds.indexOf(targetRoom.floor);
   const directionWord = toIdx > fromIdx ? 'up' : 'down';
 
   return [
@@ -157,9 +201,10 @@ export function computeEvacuationRoute(
   fromFloor: FloorId,
   fromPos: { x: number; y: number },
 ): WaypointStep[] {
+  const groundId = getBuildingFloors(building)[0]?.id || 'G';
   const groundExit =
-    building.rooms.find((r) => r.floor === 'G' && r.category === 'exit') ||
-    building.rooms.find((r) => r.floor === 'G');
+    building.rooms.find((r) => r.floor === groundId && r.category === 'exit') ||
+    building.rooms.find((r) => r.floor === groundId);
   if (!groundExit) return [];
   // Always use stairs during fire/earthquake evacuation
   return computeCampusRoute(building, fromFloor, fromPos, groundExit, true);

@@ -3,37 +3,43 @@ import {
   Building2,
   Check,
   Copy,
+  KeyRound,
   Mail,
   MessageSquareHeart,
-  Plus,
+  PencilRuler,
   Send,
   Sparkles,
   Trash2,
   UserCheck,
+  X,
   Zap,
 } from 'lucide-react';
 import { syncSchoolConfigToFirestore } from '../lib/firebase';
 import {
-  FLOOR_LABELS,
-  FLOOR_ORDER,
   K12_GRADES,
   type BuildingConfig,
-  type CampusRoom,
   type ChaosState,
+  type DesignAccessRequest,
+  type DesignSuggestion,
+  type DesignSuggestionStatus,
   type FloorId,
   type FreedomPost,
   type GradeLevel,
   type HouseName,
-  type RoomCategory,
   type UserAccount,
 } from '../types/campus';
+import { FloorPlanArchitect } from './FloorPlanArchitect';
 
 interface AdminStudioProps {
   token: string;
   building: BuildingConfig;
   chaos: ChaosState;
   freedomPosts: FreedomPost[];
+  designRequests: DesignAccessRequest[];
+  designSuggestions: DesignSuggestion[];
   onBuildingSaved: (b: BuildingConfig) => void;
+  onRequestsChange: (reqs: DesignAccessRequest[]) => void;
+  onSuggestionsChange: (sugs: DesignSuggestion[]) => void;
   onChaosAction: (action: string, extra?: Record<string, unknown>) => void;
   onDeleteFreedomPost: (id: string) => void;
 }
@@ -43,15 +49,26 @@ export const AdminStudio: React.FC<AdminStudioProps> = ({
   building,
   chaos,
   freedomPosts,
+  designRequests,
+  designSuggestions,
   onBuildingSaved,
+  onRequestsChange,
+  onSuggestionsChange,
   onChaosAction,
   onDeleteFreedomPost,
 }) => {
-  const [tab, setTab] = useState<'architect' | 'roster' | 'moderation' | 'events'>('architect');
+  const [tab, setTab] = useState<'architect' | 'requests' | 'roster' | 'moderation' | 'events'>('architect');
   const [roster, setRoster] = useState<UserAccount[]>([]);
   const [draftBuilding, setDraftBuilding] = useState<BuildingConfig>(building);
   const [editFloor, setEditFloor] = useState<FloorId>('G');
+  const [focusRoomId, setFocusRoomId] = useState<string | null>(null);
+  const [savingBuilding, setSavingBuilding] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Admin review state for access requests & suggestions
+  const [approvedPickMap, setApprovedPickMap] = useState<Record<string, string[]>>({});
+  const [adminNoteMap, setAdminNoteMap] = useState<Record<string, string>>({});
+  const [sugReplyMap, setSugReplyMap] = useState<Record<string, string>>({});
 
   // Add Student form
   const [stuName, setStuName] = useState('');
@@ -105,61 +122,71 @@ export const AdminStudio: React.FC<AdminStudioProps> = ({
   };
 
   const saveBuilding = async () => {
-    const res = await fetch('/api/admin/building', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ building: draftBuilding }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      onBuildingSaved(data.building);
-      try {
-        await syncSchoolConfigToFirestore({
-          schoolName: draftBuilding.schoolName,
-          motto: draftBuilding.motto,
-          primaryColor: draftBuilding.primaryColor,
-          accentColor: draftBuilding.accentColor,
-          roomCount: draftBuilding.rooms.length,
-        });
-      } catch {
-        // Ignore if signed in via local Admin passcode rather than Google Auth
+    setSavingBuilding(true);
+    try {
+      const res = await fetch('/api/admin/building', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ building: draftBuilding }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        onBuildingSaved(data.building);
+        try {
+          await syncSchoolConfigToFirestore({
+            schoolName: draftBuilding.schoolName,
+            motto: draftBuilding.motto,
+            primaryColor: draftBuilding.primaryColor,
+            accentColor: draftBuilding.accentColor,
+            roomCount: draftBuilding.rooms.length,
+          });
+        } catch {
+          // Ignore if signed in via local Admin passcode rather than Google Auth
+        }
+        toast('Floor plan, walls & equipment published live to all students!');
       }
-      toast('Campus layout updated live for all students!');
+    } finally {
+      setSavingBuilding(false);
     }
   };
 
-  const updateRoom = (id: string, patch: Partial<CampusRoom>) => {
-    setDraftBuilding((prev) => ({
-      ...prev,
-      rooms: prev.rooms.map((r) => (r.id === id ? { ...r, ...patch } : r)),
-    }));
+  const reviewDesignRequest = async (reqItem: DesignAccessRequest, status: 'approved' | 'declined') => {
+    const picked = approvedPickMap[reqItem.id] ?? reqItem.roomIds;
+    const note = adminNoteMap[reqItem.id] ?? '';
+    const res = await fetch(`/api/designs/requests/${encodeURIComponent(reqItem.id)}/review`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ status, approvedRoomIds: picked, adminNote: note }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      onRequestsChange(designRequests.map((r) => (r.id === reqItem.id ? data.request : r)));
+      toast(
+        status === 'approved'
+          ? `Approved ${reqItem.studentName} to co-edit ${picked.length} room(s)!`
+          : `Updated request from ${reqItem.studentName}.`,
+      );
+    }
   };
 
-  const addRoom = () => {
-    const newRoom: CampusRoom = {
-      id: `rm_${Date.now().toString(36)}`,
-      floor: editFloor,
-      name: `New Room (${editFloor})`,
-      category: 'classroom',
-      x: 10,
-      y: 10,
-      w: 6,
-      h: 5,
-      capacity: 28,
-      gradeRange: 'K–12',
-      colorHex: '#DBEAFE',
-      doorX: 13,
-      doorY: 15,
-    };
-    setDraftBuilding((prev) => ({ ...prev, rooms: [...prev.rooms, newRoom] }));
+  const updateSuggestionStatus = async (sug: DesignSuggestion, status: DesignSuggestionStatus) => {
+    const adminReply = sugReplyMap[sug.id] ?? sug.adminReply ?? '';
+    const res = await fetch(`/api/designs/suggestions/${encodeURIComponent(sug.id)}/status`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ status, adminReply }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      onSuggestionsChange(data.suggestions);
+      toast(`Marked "${sug.title}" as ${status}.`);
+    }
   };
 
-  const deleteRoom = (id: string) => {
-    setDraftBuilding((prev) => ({ ...prev, rooms: prev.rooms.filter((r) => r.id !== id) }));
-  };
+  const pendingReqCount = designRequests.filter((r) => r.status === 'pending').length;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {notice && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 dark:border-emerald-900/50 dark:bg-emerald-950/50 px-4 py-2.5 text-sm font-medium text-emerald-800 dark:text-emerald-200">
           {notice}
@@ -169,7 +196,8 @@ export const AdminStudio: React.FC<AdminStudioProps> = ({
       <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-900 p-1.5 border border-slate-200 dark:border-slate-800">
         {(
           [
-            ['architect', 'Place & Room Editor', Building2],
+            ['architect', 'Floor Plan Architect', Building2],
+            ['requests', `Requests & Ideas (${pendingReqCount})`, KeyRound],
             ['roster', 'Student Codes & Approvals', UserCheck],
             ['moderation', `Freedom Wall (${freedomPosts.length})`, MessageSquareHeart],
             ['events', 'Campus Events & Alerts', Zap],
@@ -188,34 +216,34 @@ export const AdminStudio: React.FC<AdminStudioProps> = ({
         ))}
       </div>
 
-      {/* PLACE & ROOM ARCHITECT */}
+      {/* FREE-FORM FLOOR PLAN ARCHITECT */}
       {tab === 'architect' && (
-        <div className="space-y-5">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
             <label className="block text-xs font-semibold">
               School Name
               <input
                 value={draftBuilding.schoolName}
                 onChange={(e) => setDraftBuilding({ ...draftBuilding, schoolName: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-1.5 text-sm"
               />
             </label>
-            <label className="block text-xs font-semibold">
+            <label className="block text-xs font-semibold md:col-span-2">
               Short Tagline
               <input
                 value={draftBuilding.motto}
                 onChange={(e) => setDraftBuilding({ ...draftBuilding, motto: e.target.value })}
-                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-1.5 text-sm"
               />
             </label>
-            <div className="flex gap-3">
+            <div className="flex gap-2">
               <label className="block text-xs font-semibold flex-1">
                 Primary
                 <input
                   type="color"
                   value={draftBuilding.primaryColor}
                   onChange={(e) => setDraftBuilding({ ...draftBuilding, primaryColor: e.target.value })}
-                  className="mt-1 h-9 w-full rounded cursor-pointer"
+                  className="mt-1 h-8 w-full rounded cursor-pointer"
                 />
               </label>
               <label className="block text-xs font-semibold flex-1">
@@ -224,100 +252,191 @@ export const AdminStudio: React.FC<AdminStudioProps> = ({
                   type="color"
                   value={draftBuilding.accentColor}
                   onChange={(e) => setDraftBuilding({ ...draftBuilding, accentColor: e.target.value })}
-                  className="mt-1 h-9 w-full rounded cursor-pointer"
+                  className="mt-1 h-8 w-full rounded cursor-pointer"
                 />
               </label>
             </div>
-            <button
-              type="button"
-              onClick={saveBuilding}
-              className="rounded-lg bg-[#0F2547] py-2.5 px-4 text-sm font-semibold text-white hover:bg-slate-800"
-            >
-              Publish Place Changes
-            </button>
           </div>
 
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-1 overflow-x-auto">
-                {FLOOR_ORDER.map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    onClick={() => setEditFloor(f)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap ${
-                      editFloor === f ? 'bg-[#0F2547] text-white' : 'text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {f} · {FLOOR_LABELS[f]}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={addRoom}
-                className="flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Room on {editFloor}
-              </button>
+          <FloorPlanArchitect
+            mode="admin"
+            building={draftBuilding}
+            activeFloor={editFloor}
+            onFloorChange={setEditFloor}
+            onChange={setDraftBuilding}
+            onSave={saveBuilding}
+            saving={savingBuilding}
+            initialSelectedRoomId={focusRoomId}
+          />
+        </div>
+      )}
+
+      {/* STUDENT DESIGN REQUESTS & IMPROVEMENT SUGGESTIONS */}
+      {tab === 'requests' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          {/* Co-Edit Access Requests */}
+          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <KeyRound className="h-4 w-4 text-amber-600" />
+                Student Room Co-Edit Requests
+              </h3>
+              <span className="text-xs text-slate-500 tabular-nums">{designRequests.length} total</span>
             </div>
 
-            <div className="space-y-2.5">
-              {draftBuilding.rooms
-                .filter((r) => r.floor === editFloor)
-                .map((room) => (
-                  <div
-                    key={room.id}
-                    className="grid grid-cols-2 sm:grid-cols-10 gap-2 items-center rounded-lg border border-slate-200 dark:border-slate-800 p-3 text-xs"
-                  >
-                    <input
-                      value={room.name}
-                      onChange={(e) => updateRoom(room.id, { name: e.target.value })}
-                      className="col-span-2 rounded border border-slate-300 dark:border-slate-700 bg-transparent px-2 py-1.5 font-semibold"
-                    />
-                    <select
-                      value={room.category}
-                      onChange={(e) => updateRoom(room.id, { category: e.target.value as RoomCategory })}
-                      className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1.5"
-                    >
-                      {['classroom', 'lobby', 'office', 'canteen', 'library', 'lab', 'clinic', 'counselor', 'lounge', 'court', 'stairs', 'elevator', 'exit'].map((c) => (
-                        <option key={c} value={c}>{c}</option>
-                      ))}
-                    </select>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">X</span>
-                      <input type="number" min={0} max={30} value={room.x} onChange={(e) => updateRoom(room.id, { x: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">Y</span>
-                      <input type="number" min={0} max={18} value={room.y} onChange={(e) => updateRoom(room.id, { y: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">W</span>
-                      <input type="number" min={2} max={24} value={room.w} onChange={(e) => updateRoom(room.id, { w: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">H</span>
-                      <input type="number" min={2} max={16} value={room.h} onChange={(e) => updateRoom(room.id, { h: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">DX</span>
-                      <input type="number" min={0} max={31} step={0.5} value={room.doorX} onChange={(e) => updateRoom(room.id, { doorX: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <label className="flex items-center gap-1">
-                      <span className="text-slate-400">DY</span>
-                      <input type="number" min={0} max={19} step={0.5} value={room.doorY} onChange={(e) => updateRoom(room.id, { doorY: Number(e.target.value) })} className="w-full rounded border border-slate-300 dark:border-slate-700 px-1.5 py-1 font-mono" />
-                    </label>
-                    <div className="flex items-center justify-end gap-2">
-                      <input type="color" value={room.colorHex} onChange={(e) => updateRoom(room.id, { colorHex: e.target.value })} className="h-7 w-9 rounded cursor-pointer" />
-                      <button type="button" onClick={() => deleteRoom(room.id)} className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded" aria-label="Delete room">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+            {designRequests.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">No design access requests yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {designRequests.map((req) => {
+                  const pickedIds = approvedPickMap[req.id] ?? (req.status === 'approved' ? req.approvedRoomIds : req.roomIds);
+                  return (
+                    <div key={req.id} className="py-3 space-y-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-sm">
+                          {req.studentName}{' '}
+                          <span className="text-xs font-normal text-slate-500">· {req.gradeLevel}</span>
+                        </p>
+                        <span
+                          className={`font-bold uppercase ${
+                            req.status === 'approved'
+                              ? 'text-emerald-600'
+                              : req.status === 'declined'
+                                ? 'text-red-600'
+                                : 'text-amber-600'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300">{req.reason}</p>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {req.roomIds.map((rid) => {
+                          const rm = building.rooms.find((r) => r.id === rid);
+                          if (!rm) return null;
+                          const checked = pickedIds.includes(rid);
+                          return (
+                            <label
+                              key={rid}
+                              className="flex items-center gap-1.5 rounded border border-slate-200 dark:border-slate-700 px-2 py-1 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  const next = e.target.checked
+                                    ? [...pickedIds, rid]
+                                    : pickedIds.filter((x) => x !== rid);
+                                  setApprovedPickMap((prev) => ({ ...prev, [req.id]: next }));
+                                }}
+                              />
+                              <span className="font-medium">
+                                {rm.name} ({rm.floor})
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+
+                      <input
+                        value={adminNoteMap[req.id] ?? req.adminNote ?? ''}
+                        onChange={(e) => setAdminNoteMap((prev) => ({ ...prev, [req.id]: e.target.value }))}
+                        placeholder="Optional Admin note (e.g. Approved for Science Lab layout)"
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5"
+                      />
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void reviewDesignRequest(req, 'approved')}
+                          className="flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-600"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {req.status === 'approved' ? 'Update Approved Rooms' : 'Approve Co-Edit'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void reviewDesignRequest(req, 'declined')}
+                          className="flex items-center gap-1 rounded-lg border border-red-300 dark:border-red-900 px-3 py-1.5 font-semibold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                          {req.status === 'approved' ? 'Revoke Access' : 'Decline'}
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Student Improvement Suggestions */}
+          <div className="lg:col-span-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold flex items-center gap-1.5">
+                <PencilRuler className="h-4 w-4 text-sky-600" />
+                Student Improvement Suggestions
+              </h3>
+              <span className="text-xs text-slate-500 tabular-nums">{designSuggestions.length} ideas</span>
             </div>
+
+            {designSuggestions.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">No design suggestions submitted yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {designSuggestions.map((sug) => {
+                  const rm = sug.roomId ? building.rooms.find((r) => r.id === sug.roomId) : null;
+                  return (
+                    <div key={sug.id} className="py-3 space-y-2 text-xs">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="text-[11px] text-slate-500">
+                            {sug.category} · Floor {sug.floorId}
+                            {rm ? ` · ${rm.name}` : ''} · ▲ {sug.upvotes.length}
+                          </p>
+                          <p className="text-sm font-bold">{sug.title}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditFloor(sug.floorId);
+                            setFocusRoomId(sug.roomId || null);
+                            setTab('architect');
+                          }}
+                          className="rounded-md border border-slate-300 dark:border-slate-700 px-2 py-1 font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                        >
+                          Open in Architect
+                        </button>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300">{sug.description}</p>
+                      <input
+                        value={sugReplyMap[sug.id] ?? sug.adminReply ?? ''}
+                        onChange={(e) => setSugReplyMap((prev) => ({ ...prev, [sug.id]: e.target.value }))}
+                        placeholder="Admin response note..."
+                        className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-2.5 py-1.5"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(['open', 'planned', 'implemented', 'declined'] as DesignSuggestionStatus[]).map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            onClick={() => void updateSuggestionStatus(sug, st)}
+                            className={`rounded-md px-2.5 py-1 font-semibold capitalize border ${
+                              sug.status === st
+                                ? 'bg-[#0F2547] text-white border-[#0F2547]'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {st}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

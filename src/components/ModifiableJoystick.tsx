@@ -244,7 +244,7 @@ export const ModifiableJoystick: React.FC<ModifiableJoystickProps> = ({
               onPointerUp={releaseStick}
               onPointerCancel={releaseStick}
               style={{ width: `${prefs.size}px`, height: `${prefs.size}px`, touchAction: 'none' }}
-              className={`relative flex items-center justify-center rounded-full border-2 shadow-lg backdrop-blur-sm ${theme.ring} ${
+              className={`relative flex items-center justify-center rounded-full border-2 shadow-lg ${theme.ring} ${
                 repositioning ? 'ring-2 ring-amber-400 cursor-move' : 'cursor-grab active:cursor-grabbing'
               }`}
               role="application"
@@ -299,7 +299,7 @@ export const ModifiableJoystick: React.FC<ModifiableJoystickProps> = ({
       {showCustomizer && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute right-16 top-14 z-40 w-72 max-h-[80dvh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white/95 dark:bg-slate-900/95 p-4 text-xs shadow-2xl backdrop-blur"
+          className="pointer-events-auto absolute right-16 top-14 z-40 w-72 max-h-[80dvh] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 text-xs shadow-2xl"
         >
           <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2 mb-3">
             <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">

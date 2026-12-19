@@ -161,7 +161,7 @@ export const UpperLeftChatHud: React.FC<UpperLeftChatHudProps> = ({
 
   return (
     <div className="fixed top-2.5 left-2.5 z-30 w-[260px] sm:w-[315px] max-w-[calc(100vw-130px)] pointer-events-auto">
-      <div className="rounded-xl border border-white/15 bg-slate-950/78 backdrop-blur-md shadow-2xl overflow-hidden text-white">
+      <div className="rounded-xl border border-white/15 bg-slate-950/90 shadow-2xl overflow-hidden text-white">
         {/* Compact Zone + Chat Toggle Header */}
         <div className="flex items-center justify-between gap-2 px-2.5 py-2 border-b border-white/10">
           <div className="flex items-center gap-2 min-w-0">
